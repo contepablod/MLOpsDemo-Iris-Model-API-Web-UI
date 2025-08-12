@@ -11,6 +11,7 @@ from typing import Tuple
 import numpy as np
 import pandas as pd
 from joblib import dump, parallel_backend
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.datasets import load_iris
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
@@ -67,33 +68,17 @@ def load_iris_as_df() -> Tuple[pd.DataFrame, pd.Series, list[str], list[str]]:
 
 
 def build_search(feature_names: list[str]) -> GridSearchCV:
-    # We keep a 'preprocess' step that can be StandardScaler or passthrough.
-    # Then a 'model' step that can be SVC or RandomForest.
-    base = Pipeline(
-        steps=[
-            ("preprocess", "passthrough"),  # will be set per grid
-            ("model", SVC()),               # placeholder; replaced by grid
-        ]
-    )
+    base = Pipeline([("preprocess", "passthrough"), ("model", SVC())])
 
     param_grid = [
-        # SVC (no probas; fastest)
+        # Calibrated SVC (probabilities + calibration)
         {
             "preprocess": [StandardScaler()],
-            "model": [SVC()],
-            "model__kernel": ["rbf"],
-            "model__C": [0.5, 1.0, 2.0, 4.0],
-            "model__gamma": ["scale", 0.1, 0.05],
+            "model": [CalibratedClassifierCV(SVC(kernel="rbf"), method="sigmoid", cv=5)],
+            "model__estimator__C": [0.5, 1.0, 2.0, 4.0],
+            "model__estimator__gamma": ["scale", 0.1, 0.05],
         },
-        # SVC with probability=True (slower, gives predict_proba)
-        {
-            "preprocess": [StandardScaler()],
-            "model": [SVC(probability=True)],
-            "model__kernel": ["rbf"],
-            "model__C": [0.5, 1.0, 2.0, 4.0],
-            "model__gamma": ["scale", 0.1, 0.05],
-        },
-        # RandomForest (unchanged)
+        # RandomForest (probabilities built-in)
         {
             "preprocess": ["passthrough"],
             "model": [RandomForestClassifier(random_state=42)],
@@ -109,9 +94,9 @@ def build_search(feature_names: list[str]) -> GridSearchCV:
         estimator=base,
         param_grid=param_grid,
         cv=cv,
-        scoring="accuracy",
+        scoring={"acc": "accuracy", "nll": "neg_log_loss"},
+        refit="nll",        # pick the best calibrated model
         n_jobs=-1,
-        refit=True,
         return_train_score=False,
         verbose=1,
     )
