@@ -8,7 +8,7 @@ from typing import Tuple
 
 import numpy as np
 import pandas as pd
-from joblib import dump
+from joblib import dump, parallel_backend
 from sklearn.datasets import load_iris
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
@@ -123,7 +123,9 @@ def main():
 
     # Search
     search = build_search(feature_names)
-    search.fit(X_train, y_train)
+    
+    with parallel_backend("threading", n_jobs=-1):
+        search.fit(X_train, y_train)
 
     # Save full CV results for inspection
     pd.DataFrame(search.cv_results_).to_csv("models/cv_results.csv", index=False)
