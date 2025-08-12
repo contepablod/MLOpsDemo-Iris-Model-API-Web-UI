@@ -1,7 +1,7 @@
 numpy
 pandas
 polars
-scikit-learn
+scikit-learn==1.7.0
 matplotlib
 joblib
 fastapi
