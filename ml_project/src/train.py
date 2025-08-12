@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import numbers
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Tuple
 
+import numpy as np
 import pandas as pd
 from joblib import dump
 from sklearn.datasets import load_iris
@@ -14,6 +16,23 @@ from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_sp
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
+
+
+def make_json_safe(o):
+    # primitives pass through
+    if o is None or isinstance(o, (str, bool, int, float)):
+        return o
+    # numpy scalars → Python scalars
+    if isinstance(o, (np.generic,)):
+        return o.item()
+    # lists/tuples
+    if isinstance(o, (list, tuple)):
+        return [make_json_safe(x) for x in o]
+    # dicts
+    if isinstance(o, dict):
+        return {k: make_json_safe(v) for k, v in o.items()}
+    # anything else (sklearn estimators, scalers, etc.) → class name
+    return getattr(o, "__name__", o.__class__.__name__)
 
 
 @dataclass
@@ -96,6 +115,9 @@ def main():
     search = build_search(feature_names)
     search.fit(X_train, y_train)
 
+    # Save full CV results for inspection
+    pd.DataFrame(search.cv_results_).to_csv("models/cv_results.csv", index=False)
+
     # Evaluate best on holdout
     best = search.best_estimator_
     y_pred = best.predict(X_test)
@@ -115,12 +137,20 @@ def main():
     # Save artifacts
     dump(best, cfg.model_out)
 
+    best_model = best.named_steps["model"]
+    best_preprocess = best.named_steps["preprocess"]
+
     metadata = {
         "feature_names": feature_names,
         "target_names": target_names,
         "cv_best_score": float(search.best_score_),
         "holdout_accuracy": float(acc),
-        "best_params": search.best_params_,
+        "best_params": make_json_safe(search.best_params_),  # <-- key change
+        "best_estimator_class": best_model.__class__.__name__,
+        "preprocess_class": (
+            best_preprocess if best_preprocess == "passthrough"
+            else best_preprocess.__class__.__name__
+        ),
         "sklearn_version": __import__("sklearn").__version__,
         "random_state": cfg.random_state,
     }
