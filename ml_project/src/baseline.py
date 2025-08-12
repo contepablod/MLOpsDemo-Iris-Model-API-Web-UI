@@ -43,7 +43,7 @@ def make_pipeline() -> Pipeline:
     return Pipeline(
         steps=[
             ("scaler", StandardScaler()),
-            ("clf", LogisticRegression(max_iter=1000, multi_class="auto")),
+            ("clf", LogisticRegression(max_iter=1000)),
         ]
     )
 
