@@ -33,7 +33,10 @@ def load_data(
     )
     return (
         IrisData(
-            X=X, y=y, target_names=iris.target_names, feature_names=iris.feature_names
+            X=X,
+            y=y,
+            target_names=iris.target_names,
+            feature_names=iris.feature_names
         ),
         (X_train, X_test, y_train, y_test),
     )
@@ -57,7 +60,11 @@ def main():
     acc = accuracy_score(y_test, y_pred)
     print(f"Accuracy: {acc:.3f}\n")
     print("Classification report:")
-    print(classification_report(y_test, y_pred, target_names=iris_data.target_names))
+    print(classification_report(
+        y_test,
+        y_pred,
+        target_names=iris_data.target_names,
+    ))
 
     # Confusion matrix
     cm = confusion_matrix(y_test, y_pred)
