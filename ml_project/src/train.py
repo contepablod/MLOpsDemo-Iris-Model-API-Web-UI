@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import subprocess
+
 import json
-import numbers
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Tuple
@@ -16,6 +18,16 @@ from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_sp
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
+
+
+def get_git_commit_short() -> str:
+    try:
+        sha = subprocess.check_output([
+            "git", "rev-parse", "--short", "HEAD"], text=True
+        ).strip()
+        return sha
+    except Exception:
+        return "unknown"
 
 
 def make_json_safe(o):
@@ -123,7 +135,7 @@ def main():
 
     # Search
     search = build_search(feature_names)
-    
+
     with parallel_backend("threading", n_jobs=-1):
         search.fit(X_train, y_train)
 
@@ -146,6 +158,10 @@ def main():
     cm = confusion_matrix(y_test, y_pred)
     print("Confusion matrix (rows=true, cols=pred):\n", cm)
 
+    trained_at = datetime.now(timezone.utc).isoformat()
+    git_sha = get_git_commit_short()
+    model_version = f"iris-{trained_at[:10]}-{git_sha}"  # e.g., iris-2025-08-12-a1b2c3d
+
     # Save artifacts
     dump(best, cfg.model_out)
 
@@ -163,8 +179,12 @@ def main():
             best_preprocess if best_preprocess == "passthrough"
             else best_preprocess.__class__.__name__
         ),
-        "sklearn_version": __import__("sklearn").__version__,
+        # versioning
+        "trained_at": trained_at,
+        "git_commit": git_sha,
+        "model_version": model_version,
         "random_state": cfg.random_state,
+        "sklearn_version": __import__("sklearn").__version__,
     }
     with open(cfg.meta_out, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
