@@ -65,6 +65,7 @@ def build_search(feature_names: list[str]) -> GridSearchCV:
     )
 
     param_grid = [
+        # SVC (no probas; fastest)
         {
             "preprocess": [StandardScaler()],
             "model": [SVC()],
@@ -72,6 +73,15 @@ def build_search(feature_names: list[str]) -> GridSearchCV:
             "model__C": [0.5, 1.0, 2.0, 4.0],
             "model__gamma": ["scale", 0.1, 0.05],
         },
+        # SVC with probability=True (slower, gives predict_proba)
+        {
+            "preprocess": [StandardScaler()],
+            "model": [SVC(probability=True)],
+            "model__kernel": ["rbf"],
+            "model__C": [0.5, 1.0, 2.0, 4.0],
+            "model__gamma": ["scale", 0.1, 0.05],
+        },
+        # RandomForest (unchanged)
         {
             "preprocess": ["passthrough"],
             "model": [RandomForestClassifier(random_state=42)],
