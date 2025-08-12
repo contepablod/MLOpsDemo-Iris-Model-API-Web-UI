@@ -27,11 +27,11 @@ def main():
 
     # Some sklearn versions store estimators repr in 'param-model'
     # If it's missing (rare), bail with a friendly message
-    if "param-model" not in df.columns:
-        print("param-model column not found in cv_results.csv — is this the right file?")
+    if "param_model" not in df.columns:
+        print("param_model column not found in cv_results.csv — is this the right file?")
         return
 
-    df["model_family"] = df["param-model"].apply(model_family)
+    df["model_family"] = df["param_model"].apply(model_family)
 
     # Aggregate: best mean_test_score per model family
     best_per_family = (
