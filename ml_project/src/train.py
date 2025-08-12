@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Tuple
+
+import pandas as pd
+from joblib import dump
+from sklearn.datasets import load_iris
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
+
+
+@dataclass
+class TrainConfig:
+    test_size: float = 0.2
+    random_state: int = 42
+    cv_folds: int = 5
+    scoring: str = "accuracy"
+    model_out: str = "models/best_model.joblib"
+    meta_out: str = "models/metadata.json"
+
+
+def load_iris_as_df() -> Tuple[pd.DataFrame, pd.Series, list[str], list[str]]:
+    iris = load_iris(as_frame=True)
+    X: pd.DataFrame = iris.data
+    y: pd.Series = iris.target
+    feature_names = list(X.columns)
+    target_names = list(iris.target_names)
+    return X, y, feature_names, target_names
+
+
+def build_search(feature_names: list[str]) -> GridSearchCV:
+    # We keep a 'preprocess' step that can be StandardScaler or passthrough.
+    # Then a 'model' step that can be SVC or RandomForest.
+    base = Pipeline(
+        steps=[
+            ("preprocess", "passthrough"),  # will be set per grid
+            ("model", SVC()),               # placeholder; replaced by grid
+        ]
+    )
+
+    param_grid = [
+        {
+            "preprocess": [StandardScaler()],
+            "model": [SVC()],
+            "model__kernel": ["rbf"],
+            "model__C": [0.5, 1.0, 2.0, 4.0],
+            "model__gamma": ["scale", 0.1, 0.05],
+        },
+        {
+            "preprocess": ["passthrough"],
+            "model": [RandomForestClassifier(random_state=42)],
+            "model__n_estimators": [100, 200, 400],
+            "model__max_depth": [None, 4, 6, 10],
+            "model__min_samples_split": [2, 4, 8],
+        },
+    ]
+
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+    search = GridSearchCV(
+        estimator=base,
+        param_grid=param_grid,
+        cv=cv,
+        scoring="accuracy",
+        n_jobs=-1,
+        refit=True,
+        return_train_score=False,
+        verbose=1,
+    )
+    return search
+
+
+def main():
+    cfg = TrainConfig()
+    Path("models").mkdir(parents=True, exist_ok=True)
+
+    # Load data
+    X, y, feature_names, target_names = load_iris_as_df()
+
+    # Split
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y,
+        test_size=cfg.test_size,
+        stratify=y,
+        random_state=cfg.random_state
+    )
+
+    # Search
+    search = build_search(feature_names)
+    search.fit(X_train, y_train)
+
+    # Evaluate best on holdout
+    best = search.best_estimator_
+    y_pred = best.predict(X_test)
+    acc = accuracy_score(y_test, y_pred)
+
+    print("\n=== CV Selection ===")
+    print(f"Best score (CV mean accuracy): {search.best_score_:.4f}")
+    print("Best params:")
+    print(search.best_params_)
+    print("\n=== Holdout Evaluation ===")
+    print(f"Accuracy: {acc:.4f}\n")
+    print(classification_report(y_test, y_pred, target_names=target_names))
+
+    cm = confusion_matrix(y_test, y_pred)
+    print("Confusion matrix (rows=true, cols=pred):\n", cm)
+
+    # Save artifacts
+    dump(best, cfg.model_out)
+
+    metadata = {
+        "feature_names": feature_names,
+        "target_names": target_names,
+        "cv_best_score": float(search.best_score_),
+        "holdout_accuracy": float(acc),
+        "best_params": search.best_params_,
+        "sklearn_version": __import__("sklearn").__version__,
+        "random_state": cfg.random_state,
+    }
+    with open(cfg.meta_out, "w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=2)
+
+    print(f"\nSaved best model → {cfg.model_out}")
+    print(f"Saved metadata   → {cfg.meta_out}")
+
+
+if __name__ == "__main__":
+    main()
