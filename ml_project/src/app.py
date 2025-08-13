@@ -1,37 +1,34 @@
 from __future__ import annotations
 
-from pathlib import Path
-from typing import List, Optional, Dict
-
 import json
+import time
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
 from joblib import load
+from pydantic import BaseModel, Field
 
 MODEL_PATH = Path("models/best_model.joblib")
 META_PATH = Path("models/metadata.json")
 
+app = FastAPI(title="Iris Classifier API", version="1.1.0")
 
-app = FastAPI(title="Iris Classifier API", version="1.0.0")
-
-# Allow browser apps to call your API (adjust origins as needed)
+# CORS for browser apps (adjust origins for your frontend)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],          # or ["http://localhost:3000", ...]
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# ---- Load artifacts at startup ----
+# --- Load artifacts ---
 model = None
-feature_names: List[str] = []
-target_names: List[str] = []
-
-
+feature_names: list[str] = []
+target_names: list[str] = []
 metadata: dict = {}
 
 
@@ -45,13 +42,75 @@ def _load_artifacts():
     feature_names = metadata["feature_names"]
     target_names = metadata["target_names"]
 
+
+# --- Simple metrics ---
+_metrics = {"requests": 0, "predict": 0, "predict_proba": 0, "errors": 0, "avg_ms": 0.0}
+
+
+@app.middleware("http")
+async def timing_mw(request: Request, call_next):
+    start = time.perf_counter()
+    _metrics["requests"] += 1
+    try:
+        resp = await call_next(request)
+        return resp
+    except Exception:
+        _metrics["errors"] += 1
+        raise
+    finally:
+        dur_ms = (time.perf_counter() - start) * 1000
+        # running average
+        _metrics["avg_ms"] = (_metrics["avg_ms"] * (_metrics["requests"] - 1) + dur_ms) / max(
+            1, _metrics["requests"]
+        )
+
+
+# --- Schemas ---
+class IrisRecord(BaseModel):
+    sepal_length_cm: float = Field(..., alias="sepal length (cm)")
+    sepal_width_cm: float = Field(..., alias="sepal width (cm)")
+    petal_length_cm: float = Field(..., alias="petal length (cm)")
+    petal_width_cm: float = Field(..., alias="petal width (cm)")
+
+    class Config:
+        populate_by_name = True
+
+
+class PredictRequest(BaseModel):
+    records: list[IrisRecord]
+
+
+class PredictResponseItem(BaseModel):
+    prediction_id: int
+    prediction_label: str
+    prediction_confidence: float | None
+
+
+class PredictResponse(BaseModel):
+    results: list[PredictResponseItem]
+
+
+class PredictProbaResponseItem(BaseModel):
+    prediction_id: int
+    prediction_label: str
+    probabilities: dict[str, float]
+
+
+class PredictProbaResponse(BaseModel):
+    results: list[PredictProbaResponseItem]
+
+
+# --- Routes ---
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok", "model_loaded": model is not None}
+
+
 @app.get("/meta")
 def meta():
-    # Expose useful bits, not everything if you prefer
     return {
         "model_version": metadata.get("model_version"),
         "trained_at": metadata.get("trained_at"),
-        "git_commit": metadata.get("git_commit"),
         "best_estimator_class": metadata.get("best_estimator_class"),
         "preprocess_class": metadata.get("preprocess_class"),
         "cv_best_score": metadata.get("cv_best_score"),
@@ -61,55 +120,17 @@ def meta():
     }
 
 
-# ---- Schemas ----
-class IrisRecord(BaseModel):
-    # Use exact feature names; you can relax this if you want
-    sepal_length_cm: float = Field(..., alias="sepal length (cm)")
-    sepal_width_cm: float  = Field(..., alias="sepal width (cm)")
-    petal_length_cm: float = Field(..., alias="petal length (cm)")
-    petal_width_cm: float  = Field(..., alias="petal width (cm)")
-
-    class Config:
-        populate_by_name = True  # allow using either alias or field name in requests
-
-
-class PredictRequest(BaseModel):
-    records: List[IrisRecord]
-
-
-class PredictResponseItem(BaseModel):
-    prediction_id: int
-    prediction_label: str
-    prediction_confidence: Optional[float] = None
-
-
-class PredictResponse(BaseModel):
-    results: List[PredictResponseItem]
-
-
-class PredictProbaResponseItem(BaseModel):
-    prediction_id: int
-    prediction_label: str
-    probabilities: Dict[str, float]  # {"setosa": 0.01, "versicolor": 0.12, "virginica": 0.87}
-
-
-class PredictProbaResponse(BaseModel):
-    results: List[PredictProbaResponseItem]
-
-
-# ---- Routes ----
-@app.get("/healthz")
-def healthz():
-    return {"status": "ok", "model_loaded": model is not None}
-
+@app.get("/metrics")
+def metrics():
+    return _metrics
 
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(req: PredictRequest):
+    _metrics["predict"] += 1
     if model is None:
         raise HTTPException(500, "Model not loaded")
 
-    # Build DataFrame in the expected order
     df = pd.DataFrame([r.model_dump(by_alias=True) for r in req.records])
     try:
         X = df[feature_names]
@@ -117,23 +138,22 @@ def predict(req: PredictRequest):
         raise HTTPException(400, f"Missing or wrong columns: {e}. Expected {feature_names}")
 
     preds = model.predict(X)
-    proba = None
+
+    conf = None
     if hasattr(model, "predict_proba"):
         try:
-            proba = model.predict_proba(X)
+            prob = model.predict_proba(X)
+            conf = prob[np.arange(len(preds)), preds]
         except Exception:
-            proba = None
+            conf = None
 
-    results: List[PredictResponseItem] = []
+    results: list[PredictResponseItem] = []
     for i, p in enumerate(preds):
-        confidence = None
-        if proba is not None:
-            confidence = float(proba[i, p])
         results.append(
             PredictResponseItem(
                 prediction_id=int(p),
-                prediction_label=str(target_names[p]),
-                prediction_confidence=confidence,
+                prediction_label=str(target_names[int(p)]),
+                prediction_confidence=(float(conf[i]) if conf is not None else None),
             )
         )
     return PredictResponse(results=results)
@@ -141,10 +161,15 @@ def predict(req: PredictRequest):
 
 @app.post("/predict_proba", response_model=PredictProbaResponse)
 def predict_proba(req: PredictRequest):
+    _metrics["predict_proba"] += 1
     if model is None:
         raise HTTPException(500, "Model not loaded")
     if not hasattr(model, "predict_proba"):
-        raise HTTPException(400, "This model does not support predict_proba. Retrain with probability support or calibration.")
+        raise HTTPException(
+            400,
+            "This model does not support predict_proba.\
+            Retrain with probability support or calibration.",
+        )
 
     df = pd.DataFrame([r.model_dump(by_alias=True) for r in req.records])
     try:
@@ -153,9 +178,9 @@ def predict_proba(req: PredictRequest):
         raise HTTPException(400, f"Missing or wrong columns: {e}. Expected {feature_names}")
 
     pred_ids = model.predict(X)
-    prob = model.predict_proba(X)  # shape: [n_samples, n_classes]
+    prob = model.predict_proba(X)
 
-    results: List[PredictProbaResponseItem] = []
+    results: list[PredictProbaResponseItem] = []
     for i, cls_id in enumerate(pred_ids):
         probs_map = {target_names[j]: float(prob[i, j]) for j in range(len(target_names))}
         results.append(

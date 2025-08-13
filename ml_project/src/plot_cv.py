@@ -1,56 +1,61 @@
 from __future__ import annotations
+
 from pathlib import Path
 
-import pandas as pd
 import matplotlib.pyplot as plt
-
+import pandas as pd
 
 CSV_PATH = Path("models/cv_results.csv")
 OUT_PATH = Path("models/cv_comparison.png")
 
 
 def model_family(param_model_str: str) -> str:
-    """
-    Map the 'param-model' string to a short family label.
-    Handles SVC(), RandomForestClassifier(...), CalibratedClassifierCV(...).
-    """
     s = str(param_model_str)
     if "RandomForestClassifier" in s:
         return "RandomForest"
-    if "CalibratedClassifierCV" in s or "SVC" in s:
+    if "CalibratedClassifierCV" in s:
+        return "Calibrated SVC"
+    if "SVC" in s:
         return "SVC"
     return "Other"
 
 
+def pick_score_col(df: pd.DataFrame) -> str:
+    preferred = ["mean_test_score", "mean_test_acc", "mean_test_accuracy", "mean_test_nll"]
+    for c in preferred:
+        if c in df.columns:
+            return c
+    candidates = [c for c in df.columns if c.startswith("mean_test_")]
+    if not candidates:
+        raise KeyError("No mean_test_* columns found in cv_results.csv")
+    return candidates[0]
+
+
 def main():
     df = pd.read_csv(CSV_PATH)
-
-    # Some sklearn versions store estimators repr in 'param-model'
-    # If it's missing (rare), bail with a friendly message
     if "param_model" not in df.columns:
-        print("param_model column not found in cv_results.csv — is this the right file?")
-        return
+        raise KeyError("param_model column not found in cv_results.csv")
 
-    df["model_family"] = df["param_model"].apply(model_family)
+    score_col = pick_score_col(df)
+    df["model_family"] = df["param_model"].astype(str).apply(model_family)
 
-    # Aggregate: best mean_test_score per model family
     best_per_family = (
-        df.groupby("model_family")["mean_test_score"]
-          .max()
-          .reset_index()
-          .sort_values("mean_test_score", ascending=False)
+        df.groupby("model_family")[score_col]
+        .max()
+        .reset_index()
+        .sort_values(score_col, ascending=False)
     )
 
-    # Plot: simple bar chart
     plt.figure(figsize=(6, 4))
-    plt.bar(best_per_family["model_family"], best_per_family["mean_test_score"])
+    plt.bar(best_per_family["model_family"], best_per_family[score_col])
     plt.title("CV Best Score by Model Family")
-    plt.ylabel("Mean CV Accuracy")
+    plt.ylabel(score_col.replace("mean_test_", "").replace("_", " "))
     plt.xlabel("Model")
     plt.ylim(0, 1)
     plt.tight_layout()
     plt.savefig(OUT_PATH, dpi=150)
     print(f"Saved plot → {OUT_PATH}")
+
 
 if __name__ == "__main__":
     main()
