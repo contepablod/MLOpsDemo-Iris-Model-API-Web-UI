@@ -1,25 +1,34 @@
 from __future__ import annotations
 
-# Standard library imports
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Third-party imports
 import matplotlib.pyplot as plt
 import mlflow
 import mlflow.sklearn
 import numpy as np
 import pandas as pd
 from joblib import dump, parallel_backend
+from mlflow.models import infer_signature
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.datasets import load_iris
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.inspection import permutation_importance
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
-from sklearn.model_selection import GridSearchCV, StratifiedKFold, learning_curve, train_test_split
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    log_loss,
+)
+from sklearn.model_selection import (
+    GridSearchCV,
+    StratifiedKFold,
+    learning_curve,
+    train_test_split,
+)
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import StandardScaler, label_binarize
 from sklearn.svm import SVC
 
 
@@ -28,7 +37,6 @@ class TrainConfig:
     test_size: float = 0.2
     random_state: int = 42
     cv_folds: int = 5
-    scoring: str = "accuracy"
     model_out: str = "models/best_model.joblib"
     meta_out: str = "models/metadata.json"
     cv_csv: str = "models/cv_results.csv"
@@ -59,8 +67,9 @@ def load_iris_as_df() -> tuple[pd.DataFrame, pd.Series, list[str], list[str]]:
 def build_search(feature_names: list[str]) -> GridSearchCV:
     base = Pipeline(steps=[("preprocess", "passthrough"), ("model", SVC())])
 
-    # Only include probability-capable models so the API can expose confidences
+    # Include ONLY probability-capable models
     param_grid = [
+        # SVC with built-in probability
         {
             "preprocess": [StandardScaler()],
             "model": [SVC(probability=True)],
@@ -68,6 +77,14 @@ def build_search(feature_names: list[str]) -> GridSearchCV:
             "model__C": [0.5, 1.0, 2.0, 4.0],
             "model__gamma": ["scale", 0.1, 0.05],
         },
+        # Calibrated SVC (best probability calibration)
+        {
+            "preprocess": [StandardScaler()],
+            "model": [CalibratedClassifierCV(SVC(kernel="rbf"), method="sigmoid", cv=5)],
+            "model__estimator__C": [0.5, 1.0, 2.0, 4.0],
+            "model__estimator__gamma": ["scale", 0.1, 0.05],
+        },
+        # RandomForest (predict_proba built-in)
         {
             "preprocess": ["passthrough"],
             "model": [RandomForestClassifier(random_state=42)],
@@ -79,47 +96,89 @@ def build_search(feature_names: list[str]) -> GridSearchCV:
 
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
+    # Multi-metric scoring; refit by log-loss (probability quality)
+    scoring = {"acc": "accuracy", "nll": "neg_log_loss"}
+
     search = GridSearchCV(
         estimator=base,
         param_grid=param_grid,
         cv=cv,
-        scoring="accuracy",
-        n_jobs=None,  # we use threading backend below
-        refit=True,
+        scoring=scoring,
+        n_jobs=None,  # threading backend used at fit-time
+        refit="nll",
         return_train_score=False,
         verbose=1,
     )
     return search
 
 
+# ---- Calibration utilities ----
+
+
+def multiclass_brier_score(y_true: np.ndarray, proba: np.ndarray, n_classes: int) -> float:
+    """
+    Proper multiclass Brier score: mean over samples of sum_k (p_k - y_k)^2
+    where y_k is one-hot.
+    """
+    Y = label_binarize(y_true, classes=np.arange(n_classes))
+    # label_binarize can return fewer columns if some classes are absent; pad if needed
+    if Y.shape[1] != n_classes:
+        Z = np.zeros((Y.shape[0], n_classes), dtype=float)
+        Z[:, : Y.shape[1]] = Y
+        Y = Z
+    return float(np.mean(np.sum((proba - Y) ** 2, axis=1)))
+
+
+def reliability_bins(conf: np.ndarray, correct: np.ndarray, n_bins: int = 10):
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    idx = np.digitize(conf, bins) - 1
+    bin_acc, bin_conf, bin_count = [], [], []
+    for b in range(n_bins):
+        mask = idx == b
+        if mask.any():
+            bin_conf.append(conf[mask].mean())
+            bin_acc.append(correct[mask].mean())
+            bin_count.append(mask.sum())
+        else:
+            bin_conf.append((bins[b] + bins[b + 1]) / 2)
+            bin_acc.append(np.nan)
+            bin_count.append(0)
+    return np.array(bin_conf), np.array(bin_acc), np.array(bin_count)
+
+
+def expected_calibration_error(proba: np.ndarray, y_true: np.ndarray, n_bins: int = 10) -> float:
+    """
+    ECE (confidence binning): sum over bins of |acc(bin) - conf(bin)| * (bin_size / N).
+    Uses max-class confidence for each sample.
+    """
+    conf = proba.max(axis=1)
+    preds = proba.argmax(axis=1)
+    correct = (preds == y_true).astype(float)
+
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    N = len(y_true)
+    for i in range(n_bins):
+        left, right = bins[i], bins[i + 1]
+        # include right edge in the last bin
+        in_bin = (conf > left) & (conf <= right if i < n_bins - 1 else conf <= right)
+        if not np.any(in_bin):
+            continue
+        bin_acc = correct[in_bin].mean()
+        bin_conf = conf[in_bin].mean()
+        ece += abs(bin_acc - bin_conf) * (in_bin.sum() / N)
+    return float(ece)
+
+
+# ---- Plot helpers ----
+
+
 def plot_learning_curve_fig(estimator, X, y, out_path: Path):
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    train_sizes = np.linspace(0.3, 1.0, 5)  # start at 30% to be extra safe
-
-    # If your sklearn supports shuffle/random_state in learning_curve, do this:
-    try:
-        sizes, train_scores, test_scores = learning_curve(
-            estimator,
-            X,
-            y,
-            cv=cv,
-            n_jobs=-1,
-            train_sizes=train_sizes,
-            shuffle=True,  # <- crucial
-            random_state=42,
-        )
-    except TypeError:
-        # Fallback for older sklearn: pre-shuffle X/y manually
-        if isinstance(X, pd.DataFrame):
-            perm = np.random.RandomState(42).permutation(len(X))
-            Xs, ys = X.iloc[perm], y.iloc[perm]
-        else:
-            perm = np.random.RandomState(42).permutation(len(X))
-            Xs, ys = X[perm], y[perm]
-        sizes, train_scores, test_scores = learning_curve(
-            estimator, Xs, ys, cv=cv, n_jobs=-1, train_sizes=train_sizes
-        )
-
+    train_sizes = np.linspace(0.3, 1.0, 5)  # start at 30% to avoid mono-class slices
+    sizes, train_scores, test_scores = learning_curve(
+        estimator, X, y, cv=cv, n_jobs=-1, train_sizes=train_sizes, shuffle=True, random_state=42
+    )
     plt.figure(figsize=(6, 4))
     plt.plot(sizes, train_scores.mean(axis=1), label="train")
     plt.plot(sizes, test_scores.mean(axis=1), label="cv")
@@ -147,23 +206,37 @@ def plot_confidence_hist(estimator, X, out_path: Path):
     plt.close()
 
 
-def plot_feature_importance(estimator, X_test, y_test, feature_names, out_path: Path):
-    try:
-        importances = estimator.named_steps["model"].feature_importances_
-        labels = feature_names
-    except Exception:
-        # fall back to permutation importance on whole pipeline
-        r = permutation_importance(
-            estimator, X_test, y_test, n_repeats=20, random_state=42, n_jobs=-1
-        )
-        importances = r.importances_mean
-        labels = feature_names
-    order = np.argsort(importances)[::-1]
-    plt.figure(figsize=(6, 4))
-    plt.bar([labels[i] for i in order], [importances[i] for i in order])
-    plt.xticks(rotation=30, ha="right")
-    plt.ylabel("Importance")
-    plt.title("Feature importance")
+def plot_confusion_matrix_png(cm: np.ndarray, labels: list[str], out_path: Path):
+    plt.figure(figsize=(4.5, 4))
+    im = plt.imshow(cm, interpolation="nearest")
+    plt.title("Confusion Matrix")
+    plt.xlabel("Predicted")
+    plt.ylabel("True")
+    plt.xticks(range(len(labels)), labels, rotation=30, ha="right")
+    plt.yticks(range(len(labels)), labels)
+    for i in range(cm.shape[0]):
+        for j in range(cm.shape[1]):
+            plt.text(j, i, int(cm[i, j]), ha="center", va="center")
+    plt.colorbar(im, shrink=0.8)
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=150)
+    plt.close()
+
+
+def plot_reliability_diagram(
+    conf: np.ndarray, correct: np.ndarray, out_path: Path, n_bins: int = 10
+):
+    bconf, bacc, bcount = reliability_bins(conf, correct, n_bins)
+    plt.figure(figsize=(5.5, 5))
+    # Plot perfect calibration
+    plt.plot([0, 1], [0, 1], linestyle="--", label="Perfect")
+    # Plot empirical
+    mask = ~np.isnan(bacc)
+    plt.plot(bconf[mask], bacc[mask], marker="o", label="Empirical")
+    plt.xlabel("Confidence")
+    plt.ylabel("Accuracy")
+    plt.title("Reliability Diagram (max prob)")
+    plt.legend()
     plt.tight_layout()
     plt.savefig(out_path, dpi=150)
     plt.close()
@@ -195,16 +268,53 @@ def main():
     best = search.best_estimator_
     y_pred = best.predict(X_test)
     acc = accuracy_score(y_test, y_pred)
-
-    print("\n=== CV Selection ===")
-    print(f"Best score (CV mean accuracy): {search.best_score_:.4f}")
-    print("Best params:")
-    print(search.best_params_)
-    print("\n=== Holdout Evaluation ===")
-    print(f"Accuracy: {acc:.4f}\n")
-    print(classification_report(y_test, y_pred, target_names=target_names))
     cm = confusion_matrix(y_test, y_pred)
-    print("Confusion matrix (rows=true, cols=pred):\n", cm)
+
+    # Probabilities & calibration metrics
+    proba = best.predict_proba(X_test)  # all models in the grid support this
+    n_classes = len(target_names)  # 3 for Iris
+    nll = log_loss(y_test, proba)
+    brier = multiclass_brier_score(
+        y_test.to_numpy() if hasattr(y_test, "to_numpy") else y_test,
+        proba,
+        n_classes,
+    )
+
+    # Reliability (for plotting)
+    conf = proba.max(axis=1)
+    correct = (y_pred == (y_test.to_numpy() if hasattr(y_test, "to_numpy") else y_test)).astype(
+        float
+    )
+
+    # ECE expects proba + true labels in your implementation
+    ece = expected_calibration_error(
+        proba,
+        y_test.to_numpy() if hasattr(y_test, "to_numpy") else y_test,
+        n_bins=10,
+    )
+
+    # Provenance of probabilities
+    model_step = best.named_steps["model"]
+    is_calibrated = isinstance(model_step, CalibratedClassifierCV)
+    if is_calibrated:
+        calibration_method = getattr(model_step, "method", "sigmoid")
+    elif hasattr(model_step, "probability") and getattr(model_step, "probability", False):
+        calibration_method = "svc_probability"
+    else:
+        calibration_method = "native"  # e.g., RandomForest
+
+    print("=== CV Selection ===")
+    print(f"Best params: {search.best_params_}")
+    print("(Refit metric: neg_log_loss)")
+    print("=== Holdout Evaluation ===")
+    print(f"Accuracy: {acc:.4f}")
+    print(f"Log-loss: {nll:.4f}")
+    print(f"Brier (multi-class): {brier:.4f}")
+    print(f"ECE (10 bins): {ece:.4f}")
+    print(
+        "Classification report:", classification_report(y_test, y_pred, target_names=target_names)
+    )
+    print("Confusion matrix (rows=true, cols=pred):", cm)
 
     # Save artifacts
     dump(best, cfg.model_out)
@@ -217,14 +327,28 @@ def main():
     metadata = {
         "feature_names": feature_names,
         "target_names": target_names,
-        "cv_best_score": float(search.best_score_),
-        "holdout_accuracy": float(acc),
-        "best_params": make_json_safe(search.best_params_),
-        "best_estimator_class": model_class,
-        "preprocess_class": preprocess_class,
-        "trained_at": trained_at,
-        "random_state": cfg.random_state,
+        "cv": {
+            "best_score": float(search.best_score_),
+            "refit_metric": search.refit if hasattr(search, "refit") else "accuracy",
+            "best_params": make_json_safe(search.best_params_),
+        },
+        "holdout": {
+            "accuracy": float(acc),
+            "log_loss": float(nll),
+            "brier_score": float(brier),
+            "ece_10bin": float(ece),
+            "confusion_matrix": cm.tolist(),
+            "n_test": int(len(y_test)),
+        },
+        "probability": {
+            "has_predict_proba": True,
+            "calibrated": bool(is_calibrated),
+            # "sigmoid"/"isotonic"/"svc_probability"/"native"
+            "calibration_method": calibration_method,
+            "model_step_class": model_step.__class__.__name__,
+        },
         "sklearn_version": __import__("sklearn").__version__,
+        "random_state": cfg.random_state,
     }
     Path(cfg.meta_out).write_text(json.dumps(make_json_safe(metadata), indent=2), encoding="utf-8")
 
@@ -234,9 +358,8 @@ def main():
     # Plots
     plot_learning_curve_fig(best, X, y, models_dir / "learning_curve.png")
     plot_confidence_hist(best, X_test, models_dir / "confidence_hist.png")
-    plot_feature_importance(
-        best, X_test, y_test, feature_names, models_dir / "feature_importance.png"
-    )
+    plot_confusion_matrix_png(cm, target_names, models_dir / "confusion_matrix.png")
+    plot_reliability_diagram(conf, correct, models_dir / "calibration_curve.png")
 
     # MLflow logging
     with mlflow.start_run(run_name=f"{model_class}-{trained_at[:19]}"):
@@ -249,23 +372,28 @@ def main():
         )
         mlflow.log_metrics(
             {
-                "cv_best_accuracy": float(search.best_score_),
                 "holdout_accuracy": float(acc),
+                "holdout_log_loss": float(nll),
+                "holdout_brier": float(brier),
+                "holdout_ece_10": float(ece),
             }
         )
         # Artifacts
-        mlflow.log_artifact(cfg.cv_csv)
-        mlflow.log_artifact(cfg.meta_out)
-        mlflow.log_artifact(cfg.model_out)
-        for png in ["learning_curve.png", "confidence_hist.png", "feature_importance.png"]:
-            p = models_dir / png
-            if p.exists():
-                mlflow.log_artifact(str(p))
-        # Log model (so you can load from MLflow later)
+        for p in [
+            cfg.cv_csv,
+            cfg.meta_out,
+            cfg.model_out,
+            str(models_dir / "learning_curve.png"),
+            str(models_dir / "confidence_hist.png"),
+            str(models_dir / "confusion_matrix.png"),
+            str(models_dir / "calibration_curve.png"),
+        ]:
+            if Path(p).exists():
+                mlflow.log_artifact(p)
+        # Log model (optional signature could be added later)
         input_example = X_train.head(2)
-        from mlflow.models import infer_signature
-
         signature = infer_signature(X_train, best.predict(X_train))
+
         mlflow.sklearn.log_model(
             best,
             name="model",  # keep as-is; the warning is informational
@@ -273,9 +401,15 @@ def main():
             input_example=input_example,
         )
 
-    print(f"\nSaved best model → {cfg.model_out}")
+    print(f"Saved best model → {cfg.model_out}")
     print(f"Saved metadata   → {cfg.meta_out}")
     print(f"Saved CV results → {cfg.cv_csv}")
+    print(
+        "Saved plots      → confusion_matrix.png,\
+        calibration_curve.png,\
+        learning_curve.png,\
+        confidence_hist.png"
+    )
 
 
 if __name__ == "__main__":
