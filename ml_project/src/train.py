@@ -64,40 +64,68 @@ def load_iris_as_df() -> tuple[pd.DataFrame, pd.Series, list[str], list[str]]:
     return X, y, feature_names, target_names
 
 
-def build_search(feature_names: list[str]) -> GridSearchCV:
+def build_search(
+    feature_names: list[str],
+    *,
+    include_svc_proba: bool = True,
+    include_calibrated_svc: bool = True,
+    include_rf: bool = True,
+    calibration_method: str = "sigmoid",
+    scoring_mode: str = "both",  # "both" | "accuracy" | "nll"
+    refit_metric: str = "nll",  # "nll" | "accuracy")
+) -> GridSearchCV:
+
     base = Pipeline(steps=[("preprocess", "passthrough"), ("model", SVC())])
 
-    # Include ONLY probability-capable models
-    param_grid = [
-        # SVC with built-in probability
-        {
-            "preprocess": [StandardScaler()],
-            "model": [SVC(probability=True)],
-            "model__kernel": ["rbf"],
-            "model__C": [0.5, 1.0, 2.0, 4.0],
-            "model__gamma": ["scale", 0.1, 0.05],
-        },
-        # Calibrated SVC (best probability calibration)
-        {
-            "preprocess": [StandardScaler()],
-            "model": [CalibratedClassifierCV(SVC(kernel="rbf"), method="sigmoid", cv=5)],
-            "model__estimator__C": [0.5, 1.0, 2.0, 4.0],
-            "model__estimator__gamma": ["scale", 0.1, 0.05],
-        },
-        # RandomForest (predict_proba built-in)
-        {
-            "preprocess": ["passthrough"],
-            "model": [RandomForestClassifier(random_state=42)],
-            "model__n_estimators": [100, 200, 400],
-            "model__max_depth": [None, 4, 6, 10],
-            "model__min_samples_split": [2, 4, 8],
-        },
-    ]
+    param_grid = []
+
+    if include_svc_proba:
+        param_grid.append(
+            {
+                "preprocess": [StandardScaler()],
+                "model": [SVC(probability=True)],
+                "model__kernel": ["rbf"],
+                "model__C": [0.5, 1.0, 2.0, 4.0],
+                "model__gamma": ["scale", 0.1, 0.05],
+            }
+        )
+
+    if include_calibrated_svc:
+        param_grid.append(
+            {
+                "preprocess": [StandardScaler()],
+                "model": [
+                    CalibratedClassifierCV(SVC(kernel="rbf"), method=calibration_method, cv=5)
+                ],
+                "model__estimator__C": [0.5, 1.0, 2.0, 4.0],
+                "model__estimator__gamma": ["scale", 0.1, 0.05],
+            }
+        )
+
+    if include_rf:
+        param_grid.append(
+            {
+                "preprocess": ["passthrough"],
+                "model": [RandomForestClassifier(random_state=42)],
+                "model__n_estimators": [100, 200, 400],
+                "model__max_depth": [None, 4, 6, 10],
+                "model__min_samples_split": [2, 4, 8],
+            }
+        )
 
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
     # Multi-metric scoring; refit by log-loss (probability quality)
     scoring = {"acc": "accuracy", "nll": "neg_log_loss"}
+    if scoring_mode == "both":
+        scoring = {"acc": "accuracy", "nll": "neg_log_loss"}
+        refit = "nll" if refit_metric == "nll" else "acc"
+    elif scoring_mode == "accuracy":
+        scoring, refit = "accuracy", True
+    elif scoring_mode == "nll":
+        scoring, refit = "neg_log_loss", True
+    else:
+        raise ValueError(f"Unknown scoring_mode: {scoring_mode}")
 
     search = GridSearchCV(
         estimator=base,
@@ -105,7 +133,7 @@ def build_search(feature_names: list[str]) -> GridSearchCV:
         cv=cv,
         scoring=scoring,
         n_jobs=None,  # threading backend used at fit-time
-        refit="nll",
+        refit=refit,
         return_train_score=False,
         verbose=1,
     )
@@ -121,7 +149,8 @@ def multiclass_brier_score(y_true: np.ndarray, proba: np.ndarray, n_classes: int
     where y_k is one-hot.
     """
     Y = label_binarize(y_true, classes=np.arange(n_classes))
-    # label_binarize can return fewer columns if some classes are absent; pad if needed
+    # label_binarize can return fewer columns if some classes are absent;
+    # pad if needed
     if Y.shape[1] != n_classes:
         Z = np.zeros((Y.shape[0], n_classes), dtype=float)
         Z[:, : Y.shape[1]] = Y
@@ -148,7 +177,8 @@ def reliability_bins(conf: np.ndarray, correct: np.ndarray, n_bins: int = 10):
 
 def expected_calibration_error(proba: np.ndarray, y_true: np.ndarray, n_bins: int = 10) -> float:
     """
-    ECE (confidence binning): sum over bins of |acc(bin) - conf(bin)| * (bin_size / N).
+    ECE (confidence binning): sum over bins of
+    |acc(bin) - conf(bin)| * (bin_size / N).
     Uses max-class confidence for each sample.
     """
     conf = proba.max(axis=1)
@@ -175,7 +205,8 @@ def expected_calibration_error(proba: np.ndarray, y_true: np.ndarray, n_bins: in
 
 def plot_learning_curve_fig(estimator, X, y, out_path: Path):
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    train_sizes = np.linspace(0.3, 1.0, 5)  # start at 30% to avoid mono-class slices
+    # start at 30% to avoid mono-class slices
+    train_sizes = np.linspace(0.3, 1.0, 5)
     sizes, train_scores, test_scores = learning_curve(
         estimator, X, y, cv=cv, n_jobs=-1, train_sizes=train_sizes, shuffle=True, random_state=42
     )
@@ -242,28 +273,46 @@ def plot_reliability_diagram(
     plt.close()
 
 
-def main():
+def train_run(
+    *,
+    test_size: float | None = None,
+    random_state: int | None = None,
+    include_svc_proba: bool = True,
+    include_calibrated_svc: bool = True,
+    include_rf: bool = True,
+    calibration_method: str = "sigmoid",
+    scoring_mode: str = "both",
+    refit_metric: str = "nll",
+) -> None:
     cfg = TrainConfig()
+    if test_size is not None:
+        cfg.test_size = test_size
+    if random_state is not None:
+        cfg.random_state = random_state
+
     models_dir = Path(cfg.plots_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
 
-    # MLflow setup
     mlflow.set_tracking_uri("file:mlruns")
     mlflow.set_experiment("iris-classifier")
 
-    # Load
     X, y, feature_names, target_names = load_iris_as_df()
-
-    # Split
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=cfg.test_size, stratify=y, random_state=cfg.random_state
     )
 
-    # Search (threading backend avoids noisy process shutdown warnings)
-    search = build_search(feature_names)
+    search = build_search(
+        feature_names,
+        include_svc_proba=include_svc_proba,
+        include_calibrated_svc=include_calibrated_svc,
+        include_rf=include_rf,
+        calibration_method=calibration_method,
+        scoring_mode=scoring_mode,
+        refit_metric=refit_metric,
+    )
+
     with parallel_backend("threading", n_jobs=-1):
         search.fit(X_train, y_train)
-
     # Evaluate best
     best = search.best_estimator_
     y_pred = best.predict(X_test)
@@ -410,6 +459,10 @@ def main():
         learning_curve.png,\
         confidence_hist.png"
     )
+
+
+def main():
+    train_run()
 
 
 if __name__ == "__main__":
