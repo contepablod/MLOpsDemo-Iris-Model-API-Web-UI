@@ -1,7 +1,7 @@
-import numpy as np
-import matplotlib.pyplot as plt
 from dataclasses import dataclass
-from typing import Tuple
+
+import matplotlib.pyplot as plt
+import numpy as np
 from sklearn.datasets import load_iris
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -10,8 +10,8 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 
 @dataclass
@@ -24,7 +24,7 @@ class IrisData:
 
 def load_data(
     test_size: float = 0.2, random_state: int = 42
-) -> Tuple[IrisData, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+) -> tuple[IrisData, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     iris = load_iris()
     X = iris.data
     y = iris.target
@@ -32,12 +32,7 @@ def load_data(
         X, y, test_size=test_size, stratify=y, random_state=random_state
     )
     return (
-        IrisData(
-            X=X,
-            y=y,
-            target_names=iris.target_names,
-            feature_names=iris.feature_names
-        ),
+        IrisData(X=X, y=y, target_names=iris.target_names, feature_names=iris.feature_names),
         (X_train, X_test, y_train, y_test),
     )
 
@@ -60,11 +55,13 @@ def main():
     acc = accuracy_score(y_test, y_pred)
     print(f"Accuracy: {acc:.3f}\n")
     print("Classification report:")
-    print(classification_report(
-        y_test,
-        y_pred,
-        target_names=iris_data.target_names,
-    ))
+    print(
+        classification_report(
+            y_test,
+            y_pred,
+            target_names=iris_data.target_names,
+        )
+    )
 
     # Confusion matrix
     cm = confusion_matrix(y_test, y_pred)

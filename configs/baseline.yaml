@@ -1,0 +1,13 @@
+train:
+  test_size: 0.2
+  random_state: 42
+
+grid:
+  include_svc_proba: true
+  include_calibrated_svc: true
+  include_rf: true
+  calibration_method: sigmoid   # or isotonic
+
+scoring:
+  scoring_mode: both            # both | accuracy | nll
+  refit_metric: nll             # nll | accuracy

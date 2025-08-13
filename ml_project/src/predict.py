@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import List
 
 import numpy as np
 import pandas as pd
@@ -15,7 +14,7 @@ def load_model(model_path: str):
     return model
 
 
-def ensure_columns(df: pd.DataFrame, expected_cols: List[str]) -> pd.DataFrame:
+def ensure_columns(df: pd.DataFrame, expected_cols: list[str]) -> pd.DataFrame:
     # If the user supplied exactly 4 columns but unnamed, assume order = expected_cols
     if set(df.columns) == set(expected_cols):
         return df[expected_cols]
@@ -39,20 +38,18 @@ def main():
         description="Predict Iris classes from a CSV using a saved model."
     )
     parser.add_argument(
-        "--model-path", default="models/best_model.joblib",
-        help="Path to the saved joblib model."
+        "--model-path", default="models/best_model.joblib", help="Path to the saved joblib model."
     )
     parser.add_argument(
-        "--meta-path", default="models/metadata.json",
-        help="Path to training metadata JSON (for feature order and labels)."
+        "--meta-path",
+        default="models/metadata.json",
+        help="Path to training metadata JSON (for feature order and labels).",
     )
     parser.add_argument(
-        "--input-csv", required=True,
-        help="Path to input CSV with feature columns."
+        "--input-csv", required=True, help="Path to input CSV with feature columns."
     )
     parser.add_argument(
-        "--output-csv", default="predictions.csv",
-        help="Where to write predictions CSV."
+        "--output-csv", default="predictions.csv", help="Where to write predictions CSV."
     )
     args = parser.parse_args()
 
@@ -60,15 +57,15 @@ def main():
 
     # Load metadata for column order and labels
     meta = json.loads(Path(args.meta_path).read_text(encoding="utf-8"))
-    expected_cols: List[str] = meta["feature_names"]
-    target_names: List[str] = meta["target_names"]
+    expected_cols: list[str] = meta["feature_names"]
+    target_names: list[str] = meta["target_names"]
 
     df = pd.read_csv(args.input_csv)
     X = ensure_columns(df, expected_cols)
 
     preds = model.predict(X)
     proba = None
-    # not all classifiers have predict_proba (e.g., SVC without probability=True)
+    # not all classifiers have predict_proba
     if hasattr(model, "predict_proba"):
         try:
             proba = model.predict_proba(X)
