@@ -1,7 +1,9 @@
+# ml_project/src/app.py
 from __future__ import annotations
 
 import json
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
@@ -9,14 +11,48 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from joblib import load
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 MODEL_PATH = Path("models/best_model.joblib")
 META_PATH = Path("models/metadata.json")
 
-app = FastAPI(title="Iris Classifier API", version="1.1.0")
+# --- Globals loaded during lifespan ---
+model = None
+feature_names: list[str] = []
+target_names: list[str] = []
+metadata: dict = {}
 
-# CORS for browser apps (adjust origins for your frontend)
+# --- Simple in-memory request metrics ---
+_metrics = {"requests": 0, "predict": 0, "predict_proba": 0, "errors": 0, "avg_ms": 0.0}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: load artifacts
+    if not MODEL_PATH.exists() or not META_PATH.exists():
+        raise RuntimeError("Model or metadata not found. Train first.")
+    m = load(MODEL_PATH)
+    md = json.loads(META_PATH.read_text(encoding="utf-8"))
+
+    global model, metadata, feature_names, target_names
+    model = m
+    metadata = md
+    feature_names = metadata["feature_names"]
+    target_names = metadata["target_names"]
+
+    try:
+        yield
+    finally:
+        # Shutdown: free refs
+        model = None
+        metadata = {}
+        feature_names = []
+        target_names = []
+
+
+app = FastAPI(title="Iris Classifier API", version="1.2.0", lifespan=lifespan)
+
+# CORS (adjust origins as needed)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -25,28 +61,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- Load artifacts ---
-model = None
-feature_names: list[str] = []
-target_names: list[str] = []
-metadata: dict = {}
 
-
-@app.on_event("startup")
-def _load_artifacts():
-    global model, feature_names, target_names, metadata
-    if not MODEL_PATH.exists() or not META_PATH.exists():
-        raise RuntimeError("Model or metadata not found. Train first.")
-    model = load(MODEL_PATH)
-    metadata = json.loads(META_PATH.read_text(encoding="utf-8"))
-    feature_names = metadata["feature_names"]
-    target_names = metadata["target_names"]
-
-
-# --- Simple metrics ---
-_metrics = {"requests": 0, "predict": 0, "predict_proba": 0, "errors": 0, "avg_ms": 0.0}
-
-
+# Timing/metrics middleware
 @app.middleware("http")
 async def timing_mw(request: Request, call_next):
     start = time.perf_counter()
@@ -58,22 +74,19 @@ async def timing_mw(request: Request, call_next):
         _metrics["errors"] += 1
         raise
     finally:
-        dur_ms = (time.perf_counter() - start) * 1000
-        # running average
-        _metrics["avg_ms"] = (_metrics["avg_ms"] * (_metrics["requests"] - 1) + dur_ms) / max(
-            1, _metrics["requests"]
-        )
+        dur_ms = (time.perf_counter() - start) * 1000.0
+        rq = max(1, _metrics["requests"])
+        _metrics["avg_ms"] = (_metrics["avg_ms"] * (rq - 1) + dur_ms) / rq
 
 
-# --- Schemas ---
+# --- Schemas (Pydantic v2 style, no deprecation) ---
 class IrisRecord(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     sepal_length_cm: float = Field(..., alias="sepal length (cm)")
     sepal_width_cm: float = Field(..., alias="sepal width (cm)")
     petal_length_cm: float = Field(..., alias="petal length (cm)")
     petal_width_cm: float = Field(..., alias="petal width (cm)")
-
-    class Config:
-        populate_by_name = True
 
 
 class PredictRequest(BaseModel):
@@ -108,15 +121,15 @@ def healthz():
 
 @app.get("/meta")
 def meta():
+    # expose the useful bits; you can add more if you like
     return {
-        "model_version": metadata.get("model_version"),
-        "trained_at": metadata.get("trained_at"),
-        "best_estimator_class": metadata.get("best_estimator_class"),
-        "preprocess_class": metadata.get("preprocess_class"),
-        "cv_best_score": metadata.get("cv_best_score"),
-        "holdout_accuracy": metadata.get("holdout_accuracy"),
         "feature_names": feature_names,
         "target_names": target_names,
+        "best_estimator_class": metadata.get("best_estimator_class"),
+        "preprocess_class": metadata.get("preprocess_class"),
+        "cv": metadata.get("cv"),
+        "holdout": metadata.get("holdout"),
+        "probability": metadata.get("probability"),
     }
 
 
@@ -147,15 +160,14 @@ def predict(req: PredictRequest):
         except Exception:
             conf = None
 
-    results: list[PredictResponseItem] = []
-    for i, p in enumerate(preds):
-        results.append(
-            PredictResponseItem(
-                prediction_id=int(p),
-                prediction_label=str(target_names[int(p)]),
-                prediction_confidence=(float(conf[i]) if conf is not None else None),
-            )
+    results = [
+        PredictResponseItem(
+            prediction_id=int(p),
+            prediction_label=str(target_names[int(p)]),
+            prediction_confidence=(float(conf[i]) if conf is not None else None),
         )
+        for i, p in enumerate(preds)
+    ]
     return PredictResponse(results=results)
 
 
@@ -167,8 +179,8 @@ def predict_proba(req: PredictRequest):
     if not hasattr(model, "predict_proba"):
         raise HTTPException(
             400,
-            "This model does not support predict_proba.\
-            Retrain with probability support or calibration.",
+            "This model does not support predict_proba."
+            "Retrain with probability support or calibration.",
         )
 
     df = pd.DataFrame([r.model_dump(by_alias=True) for r in req.records])
@@ -180,7 +192,7 @@ def predict_proba(req: PredictRequest):
     pred_ids = model.predict(X)
     prob = model.predict_proba(X)
 
-    results: list[PredictProbaResponseItem] = []
+    results = []
     for i, cls_id in enumerate(pred_ids):
         probs_map = {target_names[j]: float(prob[i, j]) for j in range(len(target_names))}
         results.append(

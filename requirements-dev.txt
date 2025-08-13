@@ -4,3 +4,7 @@ black
 isort
 ruff
 pre-commit
+httpx
+asgi_lifespan
+pytest-asyncio
+pytest-cov

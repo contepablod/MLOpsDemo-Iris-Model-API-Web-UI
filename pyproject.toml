@@ -11,3 +11,7 @@ line-length = 100
 # Enable Pyflakes (F), pycodestyle (E), isort (I), some upgrades (UP)
 lint.select = ["E", "F", "I", "UP"]
 lint.ignore = ["E203"]
+
+[tool.pytest.ini_options]
+addopts = "-q --cov=ml_project --cov-report=term-missing --cov-fail-under=90"
+pythonpath = ["."]
