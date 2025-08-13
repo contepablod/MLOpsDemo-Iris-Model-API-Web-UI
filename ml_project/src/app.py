@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,7 +12,55 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from joblib import load
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+)
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.responses import Response
+
+# Prometheus Logging
+# Logger (plain JSON-ish lines using stdlib)
+logger = logging.getLogger("iris_api")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    formatter = logging.Formatter(
+        fmt='{"ts":"%(asctime)s","lvl":"%(levelname)s","msg":"%(message)s","module":"%(module)s"}'
+    )
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+
+# Prometheus registry (explicit, avoids default global state)
+REGISTRY = CollectorRegistry()
+HTTP_REQUESTS_TOTAL = Counter(
+    "http_requests_total",
+    "Total HTTP requests",
+    ["method", "path", "status"],
+    registry=REGISTRY,
+)
+HTTP_REQUEST_DURATION = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request duration in seconds",
+    ["method", "path"],
+    registry=REGISTRY,
+)
+MODEL_LOADED_GAUGE = Gauge(
+    "model_loaded",
+    "1 if model is loaded",
+    registry=REGISTRY,
+)
+PREDICTIONS_TOTAL = Counter(
+    "predictions_total",
+    "Total predictions served",
+    ["endpoint"],
+    registry=REGISTRY,
+)
+
 
 MODEL_PATH = Path("models/best_model.joblib")
 META_PATH = Path("models/metadata.json")
@@ -39,10 +88,13 @@ async def lifespan(app: FastAPI):
     metadata = md
     feature_names = metadata["feature_names"]
     target_names = metadata["target_names"]
-
+    MODEL_LOADED_GAUGE.set(1)
+    logger.info("model_loaded: true")
     try:
         yield
     finally:
+        MODEL_LOADED_GAUGE.set(0)
+        logger.info("model_loaded: false")
         # Shutdown: free refs
         model = None
         metadata = {}
@@ -67,16 +119,55 @@ app.add_middleware(
 async def timing_mw(request: Request, call_next):
     start = time.perf_counter()
     _metrics["requests"] += 1
+    method = request.method
+    path = request.url.path  # keep full path; Prometheus will label it
+
     try:
-        resp = await call_next(request)
-        return resp
+        response = await call_next(request)
+        status = getattr(response, "status_code", 500)
+        return response
     except Exception:
         _metrics["errors"] += 1
+        status = 500
+        logger.exception("request_failed")
         raise
     finally:
-        dur_ms = (time.perf_counter() - start) * 1000.0
+        dur = time.perf_counter() - start
+        # rolling avg for JSON metrics
         rq = max(1, _metrics["requests"])
-        _metrics["avg_ms"] = (_metrics["avg_ms"] * (rq - 1) + dur_ms) / rq
+        _metrics["avg_ms"] = (_metrics["avg_ms"] * (rq - 1) + dur * 1000.0) / rq
+
+        # Prometheus
+        HTTP_REQUEST_DURATION.labels(method=method, path=path).observe(dur)
+        HTTP_REQUESTS_TOTAL.labels(method=method, path=path, status=str(status)).inc()
+
+        # Structured log
+        logger.info(f'request method={method} path="{path}" status={status} dur_s={dur:.6f}')
+
+
+@app.get("/livez")
+def livez():
+    # process is up if this runs
+    return {"status": "live"}
+
+
+@app.get("/readyz")
+def readyz():
+    ok = (model is not None) and bool(feature_names) and bool(target_names)
+    return {"status": "ready" if ok else "not-ready", "model_loaded": bool(model)}
+
+
+@app.get("/metrics")
+def metrics_prom():
+    # Prometheus scrape endpoint
+    data = generate_latest(REGISTRY)
+    return Response(content=data, media_type=CONTENT_TYPE_LATEST)
+
+
+# (Optional) keep your old JSON metrics under a different path
+@app.get("/metrics-json")
+def metrics_json():
+    return _metrics
 
 
 # --- Schemas (Pydantic v2 style, no deprecation) ---
@@ -168,6 +259,7 @@ def predict(req: PredictRequest):
         )
         for i, p in enumerate(preds)
     ]
+    PREDICTIONS_TOTAL.labels(endpoint="predict").inc()
     return PredictResponse(results=results)
 
 
@@ -202,4 +294,5 @@ def predict_proba(req: PredictRequest):
                 probabilities=probs_map,
             )
         )
+    PREDICTIONS_TOTAL.labels(endpoint="predict_proba").inc()
     return PredictProbaResponse(results=results)

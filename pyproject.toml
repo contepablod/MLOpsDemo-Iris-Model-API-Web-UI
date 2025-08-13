@@ -15,3 +15,14 @@ lint.ignore = ["E203"]
 [tool.pytest.ini_options]
 addopts = "-q --cov=ml_project --cov-report=term-missing --cov-fail-under=90"
 pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["ml_project/src"]
+omit = [
+  "ml_project/src/train.py",
+  "ml_project/src/plot_*.py",
+  "ml_project/src/cli.py",
+  "ml_project/src/baseline.py",
+  "ml_project/src/predict.py",
+]

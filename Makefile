@@ -53,3 +53,6 @@ curl-test:
 	curl -s -X POST http://127.0.0.1:$(PORT)/predict \
 	  -H "Content-Type: application/json" \
 	  -d '{"records":[{"sepal length (cm)":5.1,"sepal width (cm)":3.5,"petal length (cm)":1.4,"petal width (cm)":0.2},{"sepal length (cm)":6.7,"sepal width (cm)":3.0,"petal length (cm)":5.0,"petal width (cm)":1.7}]}' | jq
+
+prom-scrape:
+	curl -s http://127.0.0.1:8000/metrics | head

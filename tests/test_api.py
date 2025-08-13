@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
+import numpy as np
 import pytest
 from asgi_lifespan import LifespanManager
+from fastapi import FastAPI
 
 pytestmark = pytest.mark.asyncio
 
@@ -74,3 +78,136 @@ async def test_bad_request(prepared_app):
             assert isinstance(body.get("detail"), list)
             # at least one error mentions a missing field
             assert any("missing" in (e.get("type") or "") for e in body["detail"])
+
+
+async def test_metrics_and_no_predict_proba(prepared_app):
+    async with LifespanManager(prepared_app):
+        transport = httpx.ASGITransport(app=prepared_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # cover /metrics
+            r = await client.get("/metrics")
+            assert r.status_code == 200
+            assert "requests" in r.json()
+
+            # Patch the model to lack predict_proba → exercise 400 branch in /predict_proba
+            from ml_project.src import app as app_module
+
+            class NoProbaModel:
+                def predict(self, X):
+                    # return class 0 for all rows
+                    return np.zeros(len(X), dtype=int)
+
+            old_model = app_module.model
+            try:
+                app_module.model = NoProbaModel()
+                payload = {
+                    "records": [
+                        {
+                            "sepal length (cm)": 5.1,
+                            "sepal width (cm)": 3.5,
+                            "petal length (cm)": 1.4,
+                            "petal width (cm)": 0.2,
+                        }
+                    ]
+                }
+                r = await client.post("/predict_proba", json=payload)
+                assert r.status_code == 400
+                assert "does not support predict_proba" in r.json()["detail"]
+            finally:
+                app_module.model = old_model
+
+
+async def test_startup_missing_artifacts():
+    # Use a fresh FastAPI instance wired to the same lifespan, but point to non-existent files
+    from ml_project.src import app as app_module
+
+    old_model_path, old_meta_path = app_module.MODEL_PATH, app_module.META_PATH
+    try:
+        app_module.MODEL_PATH = Path("does_not_exist.joblib")
+        app_module.META_PATH = Path("does_not_exist.json")
+        bad_app = FastAPI(lifespan=app_module.lifespan)
+        with pytest.raises(RuntimeError):
+            async with LifespanManager(bad_app):
+                pass
+    finally:
+        app_module.MODEL_PATH = old_model_path
+        app_module.META_PATH = old_meta_path
+
+
+async def test_predict_missing_columns_400(prepared_app):
+    from ml_project.src import app as app_module
+
+    async with LifespanManager(prepared_app):
+        transport = httpx.ASGITransport(app=prepared_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Force a KeyError by lying about required feature_names
+            original_features = list(app_module.feature_names)
+            try:
+                app_module.feature_names = original_features + ["bogus"]
+                payload = {
+                    "records": [
+                        {
+                            "sepal length (cm)": 5.1,
+                            "sepal width (cm)": 3.5,
+                            "petal length (cm)": 1.4,
+                            "petal width (cm)": 0.2,
+                        }
+                    ]
+                }
+                r = await client.post("/predict", json=payload)
+                assert r.status_code == 400
+                assert "Expected" in r.json()["detail"]
+            finally:
+                app_module.feature_names = original_features
+
+
+async def test_middleware_errors_counter(prepared_app):
+    from ml_project.src import app as app_module
+
+    async with LifespanManager(prepared_app):
+        transport = httpx.ASGITransport(app=prepared_app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # read current error count
+            m1 = (await client.get("/metrics")).json()
+            start_errors = m1.get("errors", 0)
+
+            class BoomModel:
+                def predict(self, X):
+                    raise RuntimeError("boom")  # triggers 500 in route -> middleware except path
+
+                def predict_proba(self, X):
+                    # not used, but keeps attr present if route checks
+                    return np.zeros((len(X), len(app_module.target_names)))
+
+            old_model = app_module.model
+            try:
+                app_module.model = BoomModel()
+                payload = {
+                    "records": [
+                        {
+                            "sepal length (cm)": 5.1,
+                            "sepal width (cm)": 3.5,
+                            "petal length (cm)": 1.4,
+                            "petal width (cm)": 0.2,
+                        }
+                    ]
+                }
+                r = await client.post("/predict", json=payload)
+                assert r.status_code == 500
+            finally:
+                app_module.model = old_model
+
+            m2 = (await client.get("/metrics")).json()
+            assert m2.get("errors", 0) == start_errors + 1
+
+
+async def test_prometheus_and_readiness(prepared_app):
+    from httpx import ASGITransport
+
+    async with LifespanManager(prepared_app):
+        transport = ASGITransport(app=prepared_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.get("/livez")).status_code == 200
+            assert (await client.get("/readyz")).json()["model_loaded"] is True
+            text = (await client.get("/metrics")).text
+            assert "http_requests_total" in text and "model_loaded" in text
