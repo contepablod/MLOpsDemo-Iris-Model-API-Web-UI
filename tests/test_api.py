@@ -85,7 +85,7 @@ async def test_metrics_and_no_predict_proba(prepared_app):
         transport = httpx.ASGITransport(app=prepared_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             # cover /metrics
-            r = await client.get("/metrics")
+            r = await client.get("/metrics-json")
             assert r.status_code == 200
             assert "requests" in r.json()
 
@@ -168,7 +168,7 @@ async def test_middleware_errors_counter(prepared_app):
         transport = httpx.ASGITransport(app=prepared_app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             # read current error count
-            m1 = (await client.get("/metrics")).json()
+            m1 = (await client.get("/metrics-json")).json()
             start_errors = m1.get("errors", 0)
 
             class BoomModel:
@@ -197,7 +197,7 @@ async def test_middleware_errors_counter(prepared_app):
             finally:
                 app_module.model = old_model
 
-            m2 = (await client.get("/metrics")).json()
+            m2 = (await client.get("/metrics-json")).json()
             assert m2.get("errors", 0) == start_errors + 1
 
 
