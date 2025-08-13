@@ -69,4 +69,8 @@ async def test_bad_request(prepared_app):
         transport = httpx.ASGITransport(app=prepared_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             r = await client.post("/predict", json=bad_payload)
-            assert r.status_code == 400
+            assert r.status_code == 422
+            body = r.json()
+            assert isinstance(body.get("detail"), list)
+            # at least one error mentions a missing field
+            assert any("missing" in (e.get("type") or "") for e in body["detail"])
