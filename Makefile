@@ -23,6 +23,19 @@ plot:
 mlflow-ui:
 	mlflow ui --backend-store-uri mlruns --port 5000
 
+# CLI calls
+train-cli:
+	$(PY) -m ml_project.src.cli train --config $(CONFIG)
+
+api-cli:
+	$(PY) -m ml_project.src.cli api --port $(PORT)
+
+plot-cli:
+	$(PY) -m ml_project.src.cli plot
+
+mlflow-ui-cli:
+	$(PY) -m ml_project.src.cli mlflow-ui
+
 test:
 	pytest -q
 

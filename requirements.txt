@@ -6,5 +6,7 @@ matplotlib
 joblib
 fastapi
 uvicorn[standard]
-pydantic>=2
+pydantic
 mlflow
+typer
+PyYAML
