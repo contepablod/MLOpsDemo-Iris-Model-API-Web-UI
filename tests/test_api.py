@@ -9,7 +9,9 @@ pytestmark = pytest.mark.asyncio
 
 async def test_health_and_meta(prepared_app):
     async with LifespanManager(prepared_app):
-        async with httpx.AsyncClient(app=prepared_app, base_url="http://test") as client:
+        # use an ASGI transport instead of app=...
+        transport = httpx.ASGITransport(app=prepared_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             r = await client.get("/healthz")
             assert r.status_code == 200
             assert r.json().get("model_loaded") is True
@@ -38,7 +40,8 @@ async def test_predict_and_proba(prepared_app):
         ]
     }
     async with LifespanManager(prepared_app):
-        async with httpx.AsyncClient(app=prepared_app, base_url="http://test") as client:
+        transport = httpx.ASGITransport(app=prepared_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             # /predict returns labels + non-null confidence (because model has predict_proba)
             r = await client.post("/predict", json=payload)
             assert r.status_code == 200
@@ -63,6 +66,7 @@ async def test_bad_request(prepared_app):
     # Missing a required column -> 400
     bad_payload = {"records": [{"sepal length (cm)": 5.1}]}
     async with LifespanManager(prepared_app):
-        async with httpx.AsyncClient(app=prepared_app, base_url="http://test") as client:
+        transport = httpx.ASGITransport(app=prepared_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             r = await client.post("/predict", json=bad_payload)
             assert r.status_code == 400
