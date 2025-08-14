@@ -218,7 +218,7 @@ async def test_drift_endpoint(prepared_app):
     from httpx import ASGITransport
 
     async with LifespanManager(prepared_app):
-        transport = ASGITransport(app=prepared_app, lifespan="off")
+        transport = ASGITransport(app=prepared_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             payload = {
                 "records": [
@@ -242,7 +242,7 @@ async def test_readiness_gates_on_drift(prepared_app, monkeypatch):
     from ml_project.src import app as app_module
 
     async with LifespanManager(prepared_app):
-        transport = httpx.ASGITransport(app=prepared_app, lifespan="off")
+        transport = httpx.ASGITransport(app=prepared_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             # Ensure we have a LAST_DRIFT and force a high mean_psi
             app_module.LAST_DRIFT = {"overall": {"mean_psi": 0.99, "max_psi": 0.99}}
