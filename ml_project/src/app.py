@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# =============== Standard libs & typing ===============
+# =============== Standard libs ===============
 import asyncio
 import contextlib
 import json
@@ -26,6 +26,9 @@ from prometheus_client import (
     generate_latest,
 )
 from pydantic import BaseModel, ConfigDict, Field, RootModel
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import pairwise_distances
+from sklearn.neighbors import NearestNeighbors
 from starlette.responses import Response
 
 from ml_project.src.quality import drift_report
@@ -451,3 +454,79 @@ def drift():
         DRIFT_MAX_PSI.set(max_psi)
 
     return rep
+
+
+# ======================================================================
+# Explicability endpoint
+# ======================================================================
+@app.post("/explain_local")
+def explain_local(req: PredictOne):
+    if model is None:
+        raise HTTPException(500, "Model not loaded")
+    if len(RECENT_WINDOW) < 40:
+        raise HTTPException(503, "Not enough background; send a few dozen predictions first.")
+
+    row = req.root
+    for k in feature_names:
+        if k not in row:
+            raise HTTPException(400, f"Missing column: {k}")
+
+    # background from recent requests
+    X_bg = pd.DataFrame(list(RECENT_WINDOW))
+    df = pd.DataFrame([row])
+    x_row = df[feature_names]
+
+    # local surrogate (as in CLI)
+    def _transform(X):
+        pre = model.named_steps["preprocess"]
+        return X if pre == "passthrough" else pre.transform(X)
+
+    Xb = _transform(X_bg)
+    xr = _transform(x_row)
+
+    nn = NearestNeighbors(n_neighbors=min(30, len(Xb))).fit(Xb)
+    idx = nn.kneighbors(xr, return_distance=False)[0]
+    X_loc = X_bg.iloc[idx]
+    y_loc = pd.Series(model.predict(X_loc))
+
+    clf = LogisticRegression(max_iter=1000, multi_class="ovr")
+    clf.fit(_transform(X_loc), y_loc)
+
+    pred_id = int(model.predict(x_row)[0])
+    pred_label = target_names[pred_id]
+    proba = None
+    if hasattr(model, "predict_proba"):
+        try:
+            proba = float(model.predict_proba(x_row)[0, pred_id])
+        except Exception:
+            proba = None
+
+    coefs = clf.coef_[pred_id]
+    stds = _transform(X_loc).std(axis=0)
+    stds = np.where(stds == 0, 1.0, stds)
+    contrib = (coefs * stds).tolist()
+
+    # nearest counterfactual in recent window
+    y_bg_pred = model.predict(X_bg)
+    mask = y_bg_pred != pred_id
+    cf_info = None
+    if np.any(mask):
+        d = pairwise_distances(xr, Xb[mask])[0]
+        j = np.argmin(d)
+        cf_row = X_bg[mask].iloc[[j]]
+        cf_id = int(model.predict(cf_row)[0])
+        deltas = (cf_row.iloc[0] - x_row.iloc[0]).to_dict()
+        cf_info = {
+            "target_id": cf_id,
+            "target_label": target_names[cf_id],
+            "neighbor_row": cf_row.iloc[0].to_dict(),
+            "deltas": {k: float(v) for k, v in deltas.items()},
+        }
+
+    return {
+        "predicted_id": pred_id,
+        "predicted_label": pred_label,
+        "predicted_proba": proba,
+        "local_surrogate_contrib": dict(zip(feature_names, [float(v) for v in contrib])),
+        "counterfactual": cf_info,
+    }

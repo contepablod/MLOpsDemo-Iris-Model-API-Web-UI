@@ -93,3 +93,7 @@ onnx-export:
 
 bench: onnx-export
 	python -m ml_project.src.benchmark --model models/best_model.joblib --onnx models/best_model.onnx --batches 1 16 128 512 --repeat 200
+
+# Exp
+explain-local:
+	python -m ml_project.src.explain_local --in ml_project/data/sample_records.csv --row 0

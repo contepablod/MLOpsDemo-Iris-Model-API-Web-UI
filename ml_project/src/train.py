@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,6 +16,7 @@ from mlflow.models import infer_signature
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.datasets import load_iris
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.inspection import PartialDependenceDisplay, permutation_importance
 from sklearn.metrics import (
     accuracy_score,
     classification_report,
@@ -433,6 +435,68 @@ def train_run(
         "n_bins": ref_stats["n_bins"],
     }
 
+    # Permutation importance on holdout
+    perm = permutation_importance(
+        best, X_test, y_test, n_repeats=25, random_state=cfg.random_state, n_jobs=-1
+    )
+    pi_mean = perm.importances_mean
+    pi_std = perm.importances_std
+
+    # Save permutation importance bar (descending)
+    order = np.argsort(-pi_mean)
+    plt.figure(figsize=(6, 4))
+    plt.bar(np.array(feature_names)[order], pi_mean[order], yerr=pi_std[order])
+    plt.xticks(rotation=30, ha="right")
+    plt.ylabel("Permutation importance (mean Δscore)")
+    plt.title("Global feature importance (Permutation)")
+    plt.tight_layout()
+    plt.savefig(Path(cfg.plots_dir) / "perm_importance.png", dpi=150)
+    plt.close()
+
+    # RF Gini importance if available
+    rf_importance = None
+    model_step = best.named_steps["model"]
+    if hasattr(model_step, "feature_importances_"):
+        rf_importance = {
+            feature_names[i]: float(model_step.feature_importances_[i])
+            for i in range(len(feature_names))
+        }
+        plt.figure(figsize=(6, 4))
+        rf_order = np.argsort(-model_step.feature_importances_)
+        plt.bar(np.array(feature_names)[rf_order], model_step.feature_importances_[rf_order])
+        plt.xticks(rotation=30, ha="right")
+        plt.ylabel("Gini importance")
+        plt.title("RandomForest Gini importance")
+        plt.tight_layout()
+        plt.savefig(Path(cfg.plots_dir) / "rf_gini_importance.png", dpi=150)
+        plt.close()
+
+    # Pick top-2 features (prefer RF importances if available, else permutation)
+    if rf_importance is not None:
+        top2 = [k for k, _ in sorted(rf_importance.items(), key=lambda kv: -kv[1])[:2]]
+    else:
+        top2 = list(np.array(feature_names)[order[:2]])
+
+    # PDP + ICE for top features (kind="both" overlays ICE on PDP)
+    for feat in top2:
+        fig, ax = plt.subplots(figsize=(5.5, 4))
+        PartialDependenceDisplay.from_estimator(best, X, [feat], kind="both", ax=ax)
+        plt.tight_layout()
+        fig.savefig(Path(cfg.plots_dir) / f"pdp_ice_{feat.replace(' ', '_')}.png", dpi=150)
+        plt.close(fig)
+
+    # --- Add to metadata ---
+    metadata.setdefault("explain", {})
+    metadata["explain"]["permutation_importance"] = {
+        "mean": {feature_names[i]: float(pi_mean[i]) for i in range(len(feature_names))},
+        "std": {feature_names[i]: float(pi_std[i]) for i in range(len(feature_names))},
+    }
+    metadata["explain"]["rf_gini_importance"] = rf_importance
+    metadata["explain"]["pdp_top_features"] = top2
+
+    # re-write metadata with explain info
+    Path(cfg.meta_out).write_text(json.dumps(make_json_safe(metadata), indent=2), encoding="utf-8")
+
     # MLflow
     with mlflow.start_run(run_name=f"{model_class}-{trained_at[:19]}"):
         # ... your existing params & metrics
@@ -498,6 +562,16 @@ def train_run(
             signature=signature,
             input_example=input_example,
         )
+
+    # MLflow: log artifacts
+    with contextlib.suppress(Exception):
+        mlflow.log_artifact(str(Path(cfg.plots_dir) / "perm_importance.png"))
+        if rf_importance is not None:
+            mlflow.log_artifact(str(Path(cfg.plots_dir) / "rf_gini_importance.png"))
+        for feat in top2:
+            p = Path(cfg.plots_dir) / f"pdp_ice_{feat.replace(' ', '_')}.png"
+            if p.exists():
+                mlflow.log_artifact(str(p))
 
     print(f"Saved best model → {cfg.model_out}")
     print(f"Saved metadata   → {cfg.meta_out}")
