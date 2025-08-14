@@ -11,3 +11,4 @@ mlflow
 typer
 PyYAML
 prometheus-client
+great-expectations

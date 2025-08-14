@@ -211,3 +211,43 @@ async def test_prometheus_and_readiness(prepared_app):
             assert (await client.get("/readyz")).json()["model_loaded"] is True
             text = (await client.get("/metrics")).text
             assert "http_requests_total" in text and "model_loaded" in text
+
+
+async def test_drift_endpoint(prepared_app):
+    # generate a few requests to fill the window
+    from httpx import ASGITransport
+
+    async with LifespanManager(prepared_app):
+        transport = ASGITransport(app=prepared_app, lifespan="off")
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            payload = {
+                "records": [
+                    {
+                        "sepal length (cm)": 5.1,
+                        "sepal width (cm)": 3.5,
+                        "petal length (cm)": 1.4,
+                        "petal width (cm)": 0.2,
+                    }
+                ]
+            }
+            for _ in range(40):
+                await client.post("/predict", json=payload)
+            r = await client.get("/drift")
+            assert r.status_code == 200
+            body = r.json()
+            assert "per_feature" in body and "overall" in body
+
+
+async def test_readiness_gates_on_drift(prepared_app, monkeypatch):
+    from ml_project.src import app as app_module
+
+    async with LifespanManager(prepared_app):
+        transport = httpx.ASGITransport(app=prepared_app, lifespan="off")
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Ensure we have a LAST_DRIFT and force a high mean_psi
+            app_module.LAST_DRIFT = {"overall": {"mean_psi": 0.99, "max_psi": 0.99}}
+            # Gate at 0.3 (default)
+            r = await client.get("/readyz")
+            body = r.json()
+            assert body["status"] == "not-ready"
+            assert body["drift"]["gated"] is True

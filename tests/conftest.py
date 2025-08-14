@@ -10,6 +10,8 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
+from ml_project.src.quality import compute_reference_stats
+
 
 @pytest.fixture(scope="session")
 def tmp_models_dir(tmp_path_factory):
@@ -38,4 +40,7 @@ def prepared_app(tmp_models_dir):
 
     app_module.MODEL_PATH = Path(model_path)
     app_module.META_PATH = Path(meta_path)
+
+    ref_stats = compute_reference_stats(X)
+    (tmp_models_dir / "ref_stats.json").write_text(json.dumps(ref_stats), encoding="utf-8")
     return app_module.app  # FastAPI instance

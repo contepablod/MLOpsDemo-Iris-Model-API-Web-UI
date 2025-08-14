@@ -56,3 +56,9 @@ curl-test:
 
 prom-scrape:
 	curl -s http://127.0.0.1:8000/metrics | head
+
+validate:
+	python -m ml_project.src.cli validate --csv data/sample.csv
+
+drift-csv:
+	python -m ml_project.src.cli drift-csv --csv data/sample.csv

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import pandas as pd
 import typer
 import yaml
 
 from ml_project.src import train as train_mod
+from ml_project.src.quality import drift_report, validate_df_basic, validate_with_gx
 
 app = typer.Typer(add_completion=False)
 
@@ -55,6 +58,24 @@ def mlflow_ui(port: int = 5000):
     subprocess.run(
         ["mlflow", "ui", "--backend-store-uri", "mlruns", "--port", str(port)], check=True
     )
+
+
+@app.command(help="Validate a CSV against the schema/GX suite")
+def validate(csv: Path, suite: Path = typer.Option("data_quality/ge_expectations/iris_basic.json")):
+    df = pd.read_csv(csv)
+    basic = validate_df_basic(df)
+    gx = validate_with_gx(df, suite)
+    typer.echo(f"Basic passed: {basic.passed}; issues: {basic.issues}")
+    if gx is not None:
+        typer.echo(f"GE passed: {gx.passed}; issues: {gx.issues}")
+
+
+@app.command(help="Compute drift for a CSV vs ref_stats.json")
+def drift_csv(csv: Path, ref: Path = typer.Option("models/ref_stats.json")):
+    df = pd.read_csv(csv)
+    stats = json.loads(Path(ref).read_text(encoding="utf-8"))
+    rep = drift_report(df, stats)
+    typer.echo(json.dumps(rep, indent=2))
 
 
 if __name__ == "__main__":

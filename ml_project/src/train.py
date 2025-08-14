@@ -31,6 +31,8 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler, label_binarize
 from sklearn.svm import SVC
 
+from ml_project.src.quality import compute_reference_stats, validate_df_basic, validate_with_gx
+
 
 @dataclass
 class TrainConfig:
@@ -301,6 +303,24 @@ def train_run(
         X, y, test_size=cfg.test_size, stratify=y, random_state=cfg.random_state
     )
 
+    # Validation
+    # Validate training features (basic)
+    val = validate_df_basic(X_train)
+    if not val.passed:
+        print("Data validation issues:", val.issues)
+
+    # Optionally enforce hard fail:
+    # if not val.passed:
+    #     raise ValueError(f"Data validation failed: {val.issues}")
+
+    # Optional GX suite if present
+    suite_path = Path("data_quality/ge_expectations/iris_basic.json")
+    gx_val = validate_with_gx(X_train, suite_path)  # returns None if GE/suite missing
+
+    # Compute & save reference stats for drift
+    ref_stats = compute_reference_stats(X_train)
+    Path("models/ref_stats.json").write_text(json.dumps(ref_stats, indent=2), encoding="utf-8")
+
     search = build_search(
         feature_names,
         include_svc_proba=include_svc_proba,
@@ -400,6 +420,35 @@ def train_run(
         "random_state": cfg.random_state,
     }
     Path(cfg.meta_out).write_text(json.dumps(make_json_safe(metadata), indent=2), encoding="utf-8")
+
+    # metadata extension
+    metadata["validation"] = {
+        "basic_passed": bool(val.passed),
+        "issues": val.issues[:10],  # cap size
+        "gx_passed": (gx_val.passed if gx_val is not None else None),
+        "gx_issues": (gx_val.issues[:10] if gx_val is not None else None),
+    }
+    metadata["drift_reference"] = {
+        "stats_path": "models/ref_stats.json",
+        "n_bins": ref_stats["n_bins"],
+    }
+
+    # MLflow
+    with mlflow.start_run(run_name=f"{model_class}-{trained_at[:19]}"):
+        # ... your existing params & metrics
+        mlflow.log_artifact("models/ref_stats.json")
+        # Also log validation report
+        Path("models/validation.json").write_text(
+            json.dumps(
+                {
+                    "basic": val.__dict__,
+                    "gx": (gx_val.__dict__ if gx_val is not None else None),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        mlflow.log_artifact("models/validation.json")
 
     # Persist CV results
     pd.DataFrame(search.cv_results_).to_csv(cfg.cv_csv, index=False)

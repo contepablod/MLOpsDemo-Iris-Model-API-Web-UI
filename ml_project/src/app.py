@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -22,6 +24,8 @@ from prometheus_client import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
+
+from ml_project.src.quality import drift_report
 
 # Prometheus Logging
 # Logger (plain JSON-ish lines using stdlib)
@@ -61,6 +65,23 @@ PREDICTIONS_TOTAL = Counter(
     registry=REGISTRY,
 )
 
+# Drift gating threshold (override in env: DRIFT_PSI_THRESHOLD=0.3)
+DRIFT_PSI_THRESHOLD = float(os.environ.get("DRIFT_PSI_THRESHOLD", "0.3"))
+
+# Keep last drift result in memory for readiness
+LAST_DRIFT = None  # type: ignore
+
+# Prometheus drift gauges
+DRIFT_MEAN_PSI = Gauge(
+    "drift_mean_psi",
+    "Mean PSI over the recent prediction window",
+    registry=REGISTRY,
+)
+DRIFT_MAX_PSI = Gauge(
+    "drift_max_psi",
+    "Max PSI over the recent prediction window",
+    registry=REGISTRY,
+)
 
 MODEL_PATH = Path("models/best_model.joblib")
 META_PATH = Path("models/metadata.json")
@@ -70,9 +91,45 @@ model = None
 feature_names: list[str] = []
 target_names: list[str] = []
 metadata: dict = {}
+RECENT_WINDOW = deque(maxlen=500)  # recent feature rows for drift
+REF_STATS = None  # loaded in lifespan
 
 # --- Simple in-memory request metrics ---
 _metrics = {"requests": 0, "predict": 0, "predict_proba": 0, "errors": 0, "avg_ms": 0.0}
+
+
+# --- Schemas (Pydantic v2 style, no deprecation) ---
+class IrisRecord(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    sepal_length_cm: float = Field(..., alias="sepal length (cm)")
+    sepal_width_cm: float = Field(..., alias="sepal width (cm)")
+    petal_length_cm: float = Field(..., alias="petal length (cm)")
+    petal_width_cm: float = Field(..., alias="petal width (cm)")
+
+
+class PredictRequest(BaseModel):
+    records: list[IrisRecord]
+
+
+class PredictResponseItem(BaseModel):
+    prediction_id: int
+    prediction_label: str
+    prediction_confidence: float | None
+
+
+class PredictResponse(BaseModel):
+    results: list[PredictResponseItem]
+
+
+class PredictProbaResponseItem(BaseModel):
+    prediction_id: int
+    prediction_label: str
+    probabilities: dict[str, float]
+
+
+class PredictProbaResponse(BaseModel):
+    results: list[PredictProbaResponseItem]
 
 
 @asynccontextmanager
@@ -82,12 +139,15 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("Model or metadata not found. Train first.")
     m = load(MODEL_PATH)
     md = json.loads(META_PATH.read_text(encoding="utf-8"))
-
-    global model, metadata, feature_names, target_names
+    ref_stats_path = Path("models/ref_stats.json")
+    global model, metadata, feature_names, target_names, REF_STATS
     model = m
     metadata = md
     feature_names = metadata["feature_names"]
     target_names = metadata["target_names"]
+    REF_STATS = (
+        json.loads(ref_stats_path.read_text(encoding="utf-8")) if ref_stats_path.exists() else None
+    )
     MODEL_LOADED_GAUGE.set(1)
     logger.info("model_loaded: true")
     try:
@@ -145,65 +205,6 @@ async def timing_mw(request: Request, call_next):
         logger.info(f'request method={method} path="{path}" status={status} dur_s={dur:.6f}')
 
 
-@app.get("/livez")
-def livez():
-    # process is up if this runs
-    return {"status": "live"}
-
-
-@app.get("/readyz")
-def readyz():
-    ok = (model is not None) and bool(feature_names) and bool(target_names)
-    return {"status": "ready" if ok else "not-ready", "model_loaded": bool(model)}
-
-
-@app.get("/metrics")
-def metrics_prom():
-    # Prometheus scrape endpoint
-    data = generate_latest(REGISTRY)
-    return Response(content=data, media_type=CONTENT_TYPE_LATEST)
-
-
-# (Optional) keep your old JSON metrics under a different path
-@app.get("/metrics-json")
-def metrics_json():
-    return _metrics
-
-
-# --- Schemas (Pydantic v2 style, no deprecation) ---
-class IrisRecord(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    sepal_length_cm: float = Field(..., alias="sepal length (cm)")
-    sepal_width_cm: float = Field(..., alias="sepal width (cm)")
-    petal_length_cm: float = Field(..., alias="petal length (cm)")
-    petal_width_cm: float = Field(..., alias="petal width (cm)")
-
-
-class PredictRequest(BaseModel):
-    records: list[IrisRecord]
-
-
-class PredictResponseItem(BaseModel):
-    prediction_id: int
-    prediction_label: str
-    prediction_confidence: float | None
-
-
-class PredictResponse(BaseModel):
-    results: list[PredictResponseItem]
-
-
-class PredictProbaResponseItem(BaseModel):
-    prediction_id: int
-    prediction_label: str
-    probabilities: dict[str, float]
-
-
-class PredictProbaResponse(BaseModel):
-    results: list[PredictProbaResponseItem]
-
-
 # --- Routes ---
 @app.get("/healthz")
 def healthz():
@@ -240,7 +241,7 @@ def predict(req: PredictRequest):
         X = df[feature_names]
     except KeyError as e:
         raise HTTPException(400, f"Missing or wrong columns: {e}. Expected {feature_names}")
-
+    RECENT_WINDOW.extend(X.to_dict(orient="records"))
     preds = model.predict(X)
 
     conf = None
@@ -296,3 +297,69 @@ def predict_proba(req: PredictRequest):
         )
     PREDICTIONS_TOTAL.labels(endpoint="predict_proba").inc()
     return PredictProbaResponse(results=results)
+
+
+@app.get("/livez")
+def livez():
+    # process is up if this runs
+    return {"status": "live"}
+
+
+@app.get("/readyz")
+def readyz():
+    ok = (model is not None) and bool(feature_names) and bool(target_names)
+
+    # If we have a computed drift report, gate on mean PSI
+    mean_psi = None
+    if LAST_DRIFT and "overall" in LAST_DRIFT:
+        mean_psi = LAST_DRIFT["overall"].get("mean_psi")
+
+    if mean_psi is not None:
+        ok = ok and (mean_psi < DRIFT_PSI_THRESHOLD)
+
+    return {
+        "status": "ready" if ok else "not-ready",
+        "model_loaded": bool(model),
+        "drift": {
+            "mean_psi": mean_psi,
+            "threshold": DRIFT_PSI_THRESHOLD,
+            "gated": mean_psi is not None,
+        },
+    }
+
+
+@app.get("/metrics")
+def metrics_prom():
+    # Prometheus scrape endpoint
+    data = generate_latest(REGISTRY)
+    return Response(content=data, media_type=CONTENT_TYPE_LATEST)
+
+
+# (Optional) keep your old JSON metrics under a different path
+@app.get("/metrics-json")
+def metrics_json():
+    return _metrics
+
+
+@app.get("/drift")
+def drift():
+    if REF_STATS is None:
+        raise HTTPException(404, "Reference stats not found. Train to create models/ref_stats.json")
+    if len(RECENT_WINDOW) < 30:
+        return {"status": "insufficient_data", "n_recent": len(RECENT_WINDOW)}
+
+    df_recent = pd.DataFrame(list(RECENT_WINDOW))
+    rep = drift_report(df_recent, REF_STATS)
+
+    # --- NEW: store & export metrics ---
+    global LAST_DRIFT
+    LAST_DRIFT = rep
+
+    mean_psi = rep["overall"].get("mean_psi")
+    max_psi = rep["overall"].get("max_psi")
+    if mean_psi is not None:
+        DRIFT_MEAN_PSI.set(mean_psi)
+    if max_psi is not None:
+        DRIFT_MAX_PSI.set(max_psi)
+
+    return rep
