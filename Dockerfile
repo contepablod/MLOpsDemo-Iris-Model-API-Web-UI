@@ -32,6 +32,7 @@ FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
+    # PATH="/usr/local/bin:${PATH}"
 
 # curl for HEALTHCHECK
 RUN apt-get update && apt-get install -y --no-install-recommends curl && \
@@ -58,4 +59,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
 
 # 2 workers is plenty for this small model; tweak via env if you like
 ENV UVICORN_WORKERS=2
-CMD ["bash","-lc","uvicorn ml_project.src.app:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS}"]
+CMD ["bash","-lc","python -m uvicorn ml_project.src.app:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-2}"]
