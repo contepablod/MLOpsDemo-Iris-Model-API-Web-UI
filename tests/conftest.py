@@ -13,6 +13,11 @@ from sklearn.svm import SVC
 from ml_project.src.quality import compute_reference_stats
 
 
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
 @pytest.fixture(scope="session")
 def tmp_models_dir(tmp_path_factory):
     return tmp_path_factory.mktemp("models")

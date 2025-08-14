@@ -11,3 +11,4 @@ pytest-cov
 onnx
 onnxruntime
 skl2onnx
+trio
