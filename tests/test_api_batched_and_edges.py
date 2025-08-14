@@ -55,16 +55,25 @@ async def test_metrics_json(prepared_app):
 
 # 4) /drift insufficient_data path (<30 recent)
 async def test_drift_insufficient_data(prepared_app):
+    # Access the app module to clear the recent-window buffer used by /drift
+    from ml_project.src import app as app_module
+
     async with LifespanManager(prepared_app):
+        # Force the "< 30 rows" path so /drift returns {"status": "insufficient_data"}
+        app_module.RECENT_WINDOW.clear()
+        assert len(app_module.RECENT_WINDOW) == 0  # belt & suspenders
+
         transport = httpx.ASGITransport(app=prepared_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             r = await client.get("/drift")
-            # If no ref stats, endpoint returns 404;
-            # if ref stats exist but <30, it says insufficient_data
-            if r.status_code == 200:
-                assert r.json().get("status") == "insufficient_data"
+
+            if r.status_code == 404:
+                # Reference stats file not present; that’s a valid setup in some envs
+                pytest.skip("models/ref_stats.json missing; skipping insufficient-data check.")
             else:
-                assert r.status_code in (200, 404)
+                j = r.json()
+                # We forced the insufficient-data branch by clearing the window
+                assert j.get("status") == "insufficient_data", f"Unexpected /drift payload: {j}"
 
 
 # 5) /readyz when no drift computed yet (LAST_DRIFT None)
