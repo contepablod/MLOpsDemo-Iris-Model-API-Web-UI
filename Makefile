@@ -62,3 +62,34 @@ validate:
 
 drift-csv:
 	python -m ml_project.src.cli drift-csv --csv data/sample.csv
+
+.PHONY: docker-build docker-run docker-push compose-up compose-down ghcr-login
+
+IMAGE ?= ghcr.io/$(shell echo $(GITHUB_USER) | tr A-Z a-z)/iris-api:local
+
+docker-build:
+	docker build -t $(IMAGE) -f Dockerfile .
+
+docker-run:
+	docker run --rm -p 8000:8000 -v $$PWD/models:/app/models:ro $(IMAGE)
+
+compose-up:
+	docker compose up --build
+
+compose-down:
+	docker compose down
+
+ghcr-login:
+	@echo "$(GITHUB_TOKEN)" | docker login ghcr.io -u $(GITHUB_USER) --password-stdin
+
+docker-push: docker-build
+	docker push $(IMAGE)
+
+# ONNX
+.PHONY: onnx-export bench
+
+onnx-export:
+	python -m ml_project.src.onnx_export --in models/best_model.joblib --meta models/metadata.json --out models/best_model.onnx
+
+bench: onnx-export
+	python -m ml_project.src.benchmark --model models/best_model.joblib --onnx models/best_model.onnx --batches 1 16 128 512 --repeat 200

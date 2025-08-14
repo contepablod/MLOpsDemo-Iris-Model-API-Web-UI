@@ -16,3 +16,6 @@ dist/
 # Models
 models/
 mlruns/
+
+# Tests
+.coverage

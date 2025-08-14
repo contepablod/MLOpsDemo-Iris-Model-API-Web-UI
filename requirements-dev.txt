@@ -8,3 +8,6 @@ httpx
 asgi_lifespan
 pytest-asyncio
 pytest-cov
+onnx
+onnxruntime
+skl2onnx
