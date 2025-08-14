@@ -2,7 +2,11 @@ import asyncio
 
 import httpx
 import numpy as np
+import pytest
 from asgi_lifespan import LifespanManager
+
+# Run all tests in this module with an async event loop
+pytestmark = pytest.mark.anyio
 
 
 # 1) /predict_batched happy path (exercises batcher worker)
