@@ -13,12 +13,12 @@ lint.select = ["E", "F", "I", "UP"]
 lint.ignore = ["E203"]
 
 [tool.pytest.ini_options]
-addopts = "-q --cov=ml_project/src/app.py --cov-report=term-missing --cov-fail-under=90"
+addopts = "-q --cov=ml_project --cov-report=term-missing --cov-fail-under=90"
 pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.coverage.run]
-source = ["ml_project/src"]
+source = ["ml_project"]
 omit = [
   "ml_project/src/train.py",
   "ml_project/src/plot_*.py",
