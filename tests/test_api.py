@@ -209,8 +209,10 @@ async def test_prometheus_and_readiness(prepared_app):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             assert (await client.get("/livez")).status_code == 200
             assert (await client.get("/readyz")).json()["model_loaded"] is True
-            text = (await client.get("/metrics")).text
-            assert "http_requests_total" in text and "model_loaded" in text
+            r = await client.get("/metrics-json")
+            assert r.status_code == 200
+            body = r.json()
+            assert "requests" in body and "predict" in body
 
 
 async def test_drift_endpoint(prepared_app):
