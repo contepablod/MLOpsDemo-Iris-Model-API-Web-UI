@@ -1,0 +1,52 @@
+name: Build & Push API Image
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  workflow_dispatch: {}
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Derive image name
+        id: vars
+        run: |
+          IMAGE_ID=${{ env.REGISTRY }}/${{ github.repository }}-api
+          echo "image=$(echo $IMAGE_ID | tr 'A-Z' 'a-z')" >> $GITHUB_OUTPUT
+
+      - name: Build & push (commit SHA tag)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.image }}:${{ github.sha }}
+
+      - name: Tag as latest on main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          docker pull ${{ steps.vars.outputs.image }}:${{ github.sha }}
+          docker tag  ${{ steps.vars.outputs.image }}:${{ github.sha }} ${{ steps.vars.outputs.image }}:latest
+          docker push ${{ steps.vars.outputs.image }}:latest

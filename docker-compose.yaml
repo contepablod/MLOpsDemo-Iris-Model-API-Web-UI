@@ -1,8 +1,28 @@
 services:
-  iris-api:
-    image: iris-api
-    build: .
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ghcr.io/${COMPOSE_PROJECT_NAME:-local}/iris-api:local
+    environment:
+      - DRIFT_PSI_THRESHOLD=0.3
     ports:
       - "8000:8000"
     volumes:
       - ./models:/app/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    image: ${COMPOSE_PROJECT_NAME:-local}/mlflow-ui:local
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./mlruns:/mlruns
