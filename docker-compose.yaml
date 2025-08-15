@@ -17,6 +17,17 @@ services:
       retries: 3
       start_period: 30s
 
+  web:
+    build:
+      context: ./webui
+      args:
+        VITE_API_BASE: ""      # same-origin
+        VITE_API_PREFIX: "api"
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+
   mlflow:
     build:
       context: .

@@ -97,3 +97,49 @@ bench: onnx-export
 # Exp
 explain-local:
 	python -m ml_project.src.explain_local --in ml_project/data/sample_records.csv --row 0
+
+# ==== Web UI / Compose ====
+UI_DIR       ?= ml_project/webui
+UI_IMAGE     ?= iris-webui:latest
+COMPOSE      ?= docker compose
+
+.PHONY: ui-install ui-dev ui-build ui-clean ui-docker-build ui-docker-run \
+        compose-up compose-down compose-logs compose-restart
+
+## Install UI deps (node_modules)
+ui-install:
+	npm --prefix $(UI_DIR) ci
+
+## Run UI in dev mode (Vite, proxies /api -> localhost:8000)
+ui-dev: ui-install
+	npm --prefix $(UI_DIR) run dev
+
+## Build static UI (dist/)
+ui-build: ui-install
+	npm --prefix $(UI_DIR) run build
+
+## Remove node_modules and dist
+ui-clean:
+	rm -rf $(UI_DIR)/node_modules $(UI_DIR)/dist
+
+## Build UI Docker image (served by nginx)
+ui-docker-build:
+	docker build -t $(UI_IMAGE) $(UI_DIR)
+
+## Run UI container only (port 5173 -> 80)
+ui-docker-run: ui-docker-build
+	docker run --rm -p 5173:80 --name iris-ui $(UI_IMAGE)
+
+## Compose: API + MLflow (+ UI if defined in docker-compose.yml)
+compose-up:
+	$(COMPOSE) up --build
+
+compose-down:
+	$(COMPOSE) down
+
+compose-logs:
+	$(COMPOSE) logs -f
+
+compose-restart:
+	$(COMPOSE) down
+	$(COMPOSE) up --build -d
