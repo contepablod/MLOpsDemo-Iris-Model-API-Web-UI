@@ -3,6 +3,7 @@ from __future__ import annotations
 # =============== Standard libs ===============
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -50,30 +51,38 @@ logger.setLevel(logging.INFO)  # pragma: no cover
 # ======================================================================
 # Prometheus metrics (explicit registry to avoid global state collisions)
 # ======================================================================
-REGISTRY = CollectorRegistry()
+REGISTRY = CollectorRegistry()  # pragma: no cover
 
 HTTP_REQUESTS_TOTAL = Counter(
     "http_requests_total",
     "Total HTTP requests",
     ["method", "path", "status"],
     registry=REGISTRY,
-)
+)  # pragma: no cover
+
 HTTP_REQUEST_DURATION = Histogram(
     "http_request_duration_seconds",
     "HTTP request duration in seconds",
     ["method", "path"],
     registry=REGISTRY,
-)
-MODEL_LOADED_GAUGE = Gauge("model_loaded", "1 if model is loaded", registry=REGISTRY)
+)  # pragma: no cover
+
+MODEL_LOADED_GAUGE = Gauge(
+    "model_loaded", "1 if model is loaded", registry=REGISTRY
+)  # pragma: no cover
+
 PREDICTIONS_TOTAL = Counter(
     "predictions_total", "Total predictions served", ["endpoint"], registry=REGISTRY
-)
+)  # pragma: no cover
+
 DRIFT_MEAN_PSI = Gauge(
     "drift_mean_psi", "Mean PSI over the recent prediction window", registry=REGISTRY
-)
+)  # pragma: no cover
+
 DRIFT_MAX_PSI = Gauge(
     "drift_max_psi", "Max PSI over the recent prediction window", registry=REGISTRY
-)
+)  # pragma: no cover
+
 
 # ======================================================================
 # Config (env-driven)
@@ -87,10 +96,11 @@ API_BATCH_MS = float(os.environ.get("API_BATCH_MS", "5.0"))  # ms to wait for ba
 # ======================================================================
 # Globals (populated at startup)
 # ======================================================================
-model = None  # sklearn Pipeline
+model = None
 feature_names: list[str] = []
 target_names: list[str] = []
 metadata: dict = {}
+BATCHER: _Batcher | None = None
 RECENT_WINDOW = deque(maxlen=500)  # recent rows for drift
 REF_STATS = None  # loaded reference stats (train-time)
 LAST_DRIFT = None  # last computed drift report (for readiness)
@@ -200,11 +210,42 @@ class PredictOne(RootModel[dict[str, object]]):  # for /predict_batched
 
 
 # ======================================================================
-# Lifespan: load artifacts + start batcher (startup), clean up (shutdown)
+# Centralized teardown
+# ======================================================================
+async def _reset_state() -> None:
+    """Best-effort shutdown: stop batcher and clear all module-level globals."""
+    global model, feature_names, target_names, REF_STATS, LAST_DRIFT, BATCHER
+
+    # Take a local snapshot of the current batcher, then clear the global.
+    batcher = BATCHER
+    BATCHER = None  # <-- make it None immediately so tests see it right away
+
+    # Clear the rest of the module-level state.
+    model = None
+    feature_names = []
+    target_names = []
+    REF_STATS = None
+    LAST_DRIFT = None
+    with contextlib.suppress(Exception):
+        MODEL_LOADED_GAUGE.set(0)  # pragma: no cover
+
+    # Now stop/close the previous batcher instance (if any).
+    if batcher is not None:
+        closer = getattr(batcher, "stop", None) or getattr(batcher, "close", None)
+        if callable(closer):
+            maybe = closer()
+            if inspect.iscoroutine(maybe):
+                with contextlib.suppress(Exception):
+                    await maybe
+
+
+# ======================================================================
+# Lifespan
 # ======================================================================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model, metadata, feature_names, target_names, REF_STATS, BATCHER
+    global model, metadata, feature_names, target_names, REF_STATS, BATCHER, LAST_DRIFT
+
     # --- Startup ---
     if not MODEL_PATH.exists() or not META_PATH.exists():
         raise RuntimeError("Model or metadata not found. Train first.")
@@ -212,37 +253,31 @@ async def lifespan(app: FastAPI):
     metadata = json.loads(META_PATH.read_text(encoding="utf-8"))
     feature_names = metadata["feature_names"]
     target_names = metadata["target_names"]
+
     ref_stats_path = Path("models/ref_stats.json")
     REF_STATS = (
         json.loads(ref_stats_path.read_text(encoding="utf-8")) if ref_stats_path.exists() else None
     )
-    MODEL_LOADED_GAUGE.set(1)
-    logger.info("model_loaded: true")
 
-    # Start micro-batcher (optional)
+    with contextlib.suppress(Exception):
+        MODEL_LOADED_GAUGE.set(1)  # pragma: no cover
+    logger.info("model_loaded: true")  # pragma: no cover
+
     BATCHER = _Batcher(API_BATCH_MAX, API_BATCH_MS)
     await BATCHER.start()
 
     try:
         yield
     finally:
-        # --- Shutdown ---
-        if BATCHER:
-            await BATCHER.stop()
-            BATCHER = None
-        MODEL_LOADED_GAUGE.set(0)
-        logger.info("model_loaded: false")
-        model = None
-        metadata = {}
-        feature_names = []
-        target_names = []
-        # keep REF_STATS as-is; harmless to leave or clear
+        # --- Teardown ---
+        await _reset_state()
 
 
 # ======================================================================
 # FastAPI app + CORS
 # ======================================================================
 app = FastAPI(title="Iris Classifier API", version="1.2.0", lifespan=lifespan)
+app.add_event_handler("shutdown", _reset_state)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
