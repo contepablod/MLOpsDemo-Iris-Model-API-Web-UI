@@ -385,7 +385,7 @@ def train_run(
     print(
         "Classification report:", classification_report(y_test, y_pred, target_names=target_names)
     )
-    print("Confusion matrix (rows=true, cols=pred):", cm)
+    print("Confusion matrix (rows=true, cols=pred):\n", cm)
 
     # Save artifacts
     dump(best, cfg.model_out)
@@ -480,10 +480,38 @@ def train_run(
     # PDP + ICE for top features (kind="both" overlays ICE on PDP)
     for feat in top2:
         fig, ax = plt.subplots(figsize=(5.5, 4))
-        PartialDependenceDisplay.from_estimator(best, X, [feat], kind="both", ax=ax)
-        plt.tight_layout()
-        fig.savefig(Path(cfg.plots_dir) / f"pdp_ice_{feat.replace(' ', '_')}.png", dpi=150)
-        plt.close(fig)
+        # Decide target only when needed (multiclass)
+        clf = getattr(best, "named_steps", {}).get("model", best)
+        classes_ = getattr(clf, "classes_", None)
+        is_multiclass = classes_ is not None and len(classes_) > 2
+
+        features_to_plot = feature_names  # or a subset
+        if is_multiclass:
+            for cls_idx, cls_name in enumerate(classes_):
+                fig, axes = plt.subplots(
+                    1, len(features_to_plot), figsize=(4 * len(features_to_plot), 3)
+                )
+                if len(features_to_plot) == 1:
+                    axes = [axes]
+                for ax, feat in zip(axes, features_to_plot):
+                    PartialDependenceDisplay.from_estimator(
+                        best, X, [feat], target=cls_idx, kind="both", ax=ax
+                    )
+                    ax.set_title(f"{feat} → P(class={cls_idx})")
+                fig.tight_layout()
+                fig.savefig(models_dir / f"pdp_class_{cls_idx}.png", dpi=150)
+                plt.close(fig)
+        else:
+            fig, axes = plt.subplots(
+                1, len(features_to_plot), figsize=(4 * len(features_to_plot), 3)
+            )
+            if len(features_to_plot) == 1:
+                axes = [axes]
+            for ax, feat in zip(axes, features_to_plot):
+                PartialDependenceDisplay.from_estimator(best, X, [feat], kind="both", ax=ax)
+            fig.tight_layout()
+            fig.savefig(models_dir / "pdp.png", dpi=150)
+            plt.close(fig)
 
     # --- Add to metadata ---
     metadata.setdefault("explain", {})

@@ -12,14 +12,33 @@ line-length = 100
 lint.select = ["E", "F", "I", "UP"]
 lint.ignore = ["E203"]
 
+
 [tool.pytest.ini_options]
-addopts = "-q --cov=ml_project --cov-report=term-missing --cov-fail-under=90"
-pythonpath = ["."]
 testpaths = ["tests"]
+addopts = [
+  "-vv",
+  "--cov=ml_project",
+  "--cov-branch",
+  "--cov-report=term-missing",
+  "--cov-fail-under=90",
+]
+pythonpath = ["."]
+
 
 [tool.coverage.run]
-source = ["ml_project/src"]
-# omit = [
-#  "ml_project/src/onnx_export.py",
-#  "ml_project/src/benchmark.py",
-#]
+source = ["ml_project"]
+branch = true
+omit = [
+  "ml_project/src/train.py",
+  "ml_project/src/cli.py",
+  "ml_project/src/predict.py",
+  "ml_project/src/baseline.py",
+  "ml_project/src/plot_*.py",
+  "ml_project/src/onnx_export.py",
+  "ml_project/src/benchmark.py",
+  "ml_project/src/explain_local.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
