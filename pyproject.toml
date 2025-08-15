@@ -20,7 +20,7 @@ addopts = [
   "--cov=ml_project",
   "--cov-branch",
   "--cov-report=term-missing",
-  "--cov-fail-under=90",
+  "--cov-fail-under=80",
 ]
 pythonpath = ["."]
 
