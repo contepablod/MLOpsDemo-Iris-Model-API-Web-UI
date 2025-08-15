@@ -1,6 +1,37 @@
+# VCS & local env
 .git
 .venv
-__pycache__/
+.env
+.env.*
+
+# Test & docs
+tests/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editor / OS
+.DS_Store
+.vscode
+.idea
+
+# MLflow artifacts
 mlruns/
-*.pyc
-*.pyo
+
+# Models (mounted at runtime by compose)
+models/
+
+# Web UI sources (built by its own image)
+webui/node_modules/
+webui/dist/
+webui/.vite/
+
+# Caches
+.mypy_cache/
+.ruff_cache/
+
+# Notebooks & checkpoints
+*.ipynb_checkpoints/
+
+# Misc
+*.log

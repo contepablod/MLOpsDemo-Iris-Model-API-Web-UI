@@ -1,21 +1,64 @@
-# Python cache
+# --- Python / build ---
 __pycache__/
 *.py[cod]
-*$py.class
-
-# Virtual environments
-.venv/
-venv/
-env/
-
-# Distribution / packaging
+*.so
+*.pyd
+*.pyo
+*.egg-info/
 build/
 dist/
-*.egg-info/
 
-# Models
-models/
-mlruns/
+# --- Virtual env & env files ---
+.venv/
+.env
+.env.*
 
-# Tests
+# --- OS / editor ---
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# --- Testing / QA ---
+.pytest_cache/
 .coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# --- Notebooks ---
+*.ipynb_checkpoints/
+
+# --- MLflow runs ---
+mlruns/
+mlruns/.trash/
+
+# --- Models & heavy artifacts ---
+# (Option A: ignore ALL model outputs, keep folder via .gitkeep)
+models/
+!models/.gitkeep
+
+# If you PREFER to keep small JSON metadata, replace the three lines above with:
+# models/*
+# !models/.gitkeep
+# !models/metadata.json
+# !models/ref_stats.json
+# !models/explain_local.json
+# (still ignore large/binary files like *.joblib, *.onnx, *.png, *.csv)
+
+# --- ONNX & big binaries (if not covered above) ---
+*.onnx
+*.joblib
+
+# --- App logs ---
+*.log
+logs/
+
+# --- Web UI build outputs / deps ---
+webui/node_modules/
+webui/dist/
+webui/.vite/
+webui/.env.local
+
+# --- Docker junk in repo ---
+*.tar

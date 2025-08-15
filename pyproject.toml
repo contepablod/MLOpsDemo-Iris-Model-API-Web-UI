@@ -19,7 +19,7 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 source = ["ml_project/src"]
-omit = [
-  "ml_project/src/onnx_export.py",
-  "ml_project/src/benchmark.py",
-]
+# omit = [
+#  "ml_project/src/onnx_export.py",
+#  "ml_project/src/benchmark.py",
+#]
