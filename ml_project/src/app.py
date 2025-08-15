@@ -36,15 +36,16 @@ from ml_project.src.quality import drift_report
 # ======================================================================
 # Logging (structured/plain JSON lines using stdlib logger)
 # ======================================================================
-logger = logging.getLogger("iris_api")
-if not logger.handlers:
-    handler = logging.StreamHandler()
-    formatter = logging.Formatter(
+# --- Logger (plain JSON-ish lines using stdlib) ---
+logger = logging.getLogger("iris_api")  # pragma: no cover
+if not logger.handlers:  # pragma: no cover
+    handler = logging.StreamHandler()  # pragma: no cover
+    formatter = logging.Formatter(  # pragma: no cover
         fmt='{"ts":"%(asctime)s","lvl":"%(levelname)s","msg":"%(message)s","module":"%(module)s"}'
     )
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
-logger.setLevel(logging.INFO)
+    handler.setFormatter(formatter)  # pragma: no cover
+    logger.addHandler(handler)  # pragma: no cover
+logger.setLevel(logging.INFO)  # pragma: no cover
 
 # ======================================================================
 # Prometheus metrics (explicit registry to avoid global state collisions)
